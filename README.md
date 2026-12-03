@@ -43,6 +43,3 @@ Restart Apache after changing environment variables. Never put API keys in JavaS
 
 
 
-Rakib
-jahid
-foysal
