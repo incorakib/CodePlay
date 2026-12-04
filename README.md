@@ -42,10 +42,5 @@ Restart Apache after changing environment variables. Never put API keys in JavaS
 - This is an academic beginner-learning prototype, not a full IDE or compiler. AI responses may be inaccurate and should be treated as assistance.
 
 
-
-Rakib
-jahid
-foysal
-
-
-f
+Foysal
+1111222
