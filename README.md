@@ -131,5 +131,10 @@ v1: footer theke "Made for learners in Bangladesh and beyond 🇧🇩" ar "✓ J
 বিস্তারিত folder map ও coding convention: [`docs/PACKAGE_GUIDE.md`](docs/PACKAGE_GUIDE.md)।
 
 
+<<<<<<< HEAD
 
 
+=======
+Foysal
+1111222
+>>>>>>> 380bdfe9dc03531232e03e1b9cf0203219a45c05
