@@ -1,0 +1,258 @@
+# Codeplay — Developer Guide (ডেভেলপার গাইড)
+
+> **Version:** v1 · **Stack:** vanilla HTML/CSS/JS frontend (no framework, no CDN) + PHP 8 + SQLite (PDO) · **Language of the app:** Bengali + English (i18n in `app.js`)
+
+---
+
+## 1. What is Codeplay? (Codeplay কী?)
+
+1. Codeplay is a Bengali + English website for learning HTML, CSS and JavaScript, Basic → Advanced.
+2. It is a single-page app (SPA): one `index.html`, one CSS file, two JS files, and a small PHP API.
+3. Learning is gamified: 240 lessons, a 12-level hero coding game, an AI-generated quiz and debug generator, a daily task, badges, points and a leaderboard.
+4. It runs locally with no build step and no internet: PHP's built-in server or XAMPP on Windows.
+5. Guests can use everything locally; logging in syncs progress/points to the server's SQLite database.
+
+---
+
+## 2. Folder map (ফোল্ডার মানচিত্র)
+
+| Path | What it does |
+|---|---|
+| `public/index.html` | The only page. Sidebar nav, top bar (menu / language / theme / settings / bell / avatar), `<main id="view">` where the SPA renders, auth modal, footer with the version. Loads CSS + `data.js` + `app.js` (deferred, cache-busted `?v=1`). |
+| `public/assets/css/style.css` | All styling. System fonts only, no external imports. Purple primary `#7C3AED`, dark-navy sidebar `#111827`. Includes layout, sidebar, top bar, cards, hero, dashboard, lessons, editor, game board, quiz, leaderboard, modal/toast, certificate, responsive rules and print rules. |
+| `public/assets/js/data.js` | Static content as `window.CODEPLAY_DATA`: 240 lessons, 8 badges, 8 projects, 12 game levels, 14 tutor KB entries. No logic except the data itself. |
+| `public/assets/js/app.js` | The whole app: i18n (bn/en), state + localStorage, hash router, all view renderers, quiz/debug generators (JS fallbacks), game engine, daily task, auth (API-first, local fallback). ~2,100 lines, split into numbered sections (see §4). |
+| `public/api/index.php` | The API router. Single entry point; dispatches on `?route=...` (see route table in §4). Also holds the tutor keyword base, the PHP debug generator (12 templates) and the PHP quiz generator (98 templates). |
+| `database/codeplay.sqlite` | **Created automatically on first run** — do not commit it (see `.gitignore`). Deleted if you delete the project folder (see §8). |
+| `docs/API.md` | Full API reference with example requests/responses. |
+| `README.md` | User-facing overview (Bengali + English): features, how to run, demo account, API summary. |
+| `DEVELOPER_GUIDE.md` | This file. |
+| `run.sh` / `run.bat` | Start the dev server: `php -S localhost:8000 -t public` (bash / Windows). |
+| `.gitignore` | Excludes `database/*.sqlite*` (+ OS files) from git. |
+
+---
+
+## 3. How to run (চালানো)
+
+### XAMPP on Windows (the way the project owner runs it)
+
+1. XAMPP Control Panel → start **Apache** only (MySQL is **not** needed — the database is SQLite).
+2. Copy the `codeplay` folder to `C:\xampp\htdocs\codeplay`.
+3. Open `http://localhost/codeplay/public/` in the browser.
+
+### PHP built-in server (any OS)
+
+```bash
+php -S localhost:8000 -t public
+# or: bash run.sh        (Windows: double-click run.bat)
+```
+
+Then open `http://localhost:8000/`. Needs PHP 8+ with the `pdo_sqlite` extension.
+
+### First run
+
+
+---
+
+## 4. Architecture (আর্কিটেকচার)
+
+### Frontend — SPA flow
+
+```
+index.html (static shell: sidebar + topbar + #view + auth modal)
+   └─ data.js  → window.CODEPLAY_DATA (all content)
+   └─ app.js   → init() → loadState() → removeLegacyDemoUser() → applyTheme()/applyLang()
+                 → wireGlobal()/wireAuth() → render() on every hashchange
+```
+
+- **Routing is by URL hash.** `parseRoute()` (app.js ~line 643) reads `location.hash` (`#/dashboard`, `#/lessons`, `#/projects`, `#/game`, `#/debug`, `#/quiz`, `#/tutor`, `#/leaderboard`, `#/certificate`, `#/settings`). `render()` (app.js ~line 649) swaps `#view`'s HTML via the matching `renderX(view)` function and stops old timers via `stopTimers()`.
+- **Rendering is string templates + `innerHTML`.** Each view builds an HTML string (all user text goes through `escapeHtml()`), then wires buttons with `addEventListener`. There is no framework and no virtual DOM.
+- **i18n:** `I18N` (app.js ~line 45) holds `en` and `bn` dictionaries; `t(key)` returns the string for `state.lang`. Static HTML uses `data-i18n="key"` attributes, re-applied by `applyLang()`.
+- **Guest-first:** the app works with no account. `state.user === null` means guest; progress/points live in localStorage. When logged in, `syncProgress()` / `syncGame()` / `syncQuiz()` (app.js ~lines 524–526) also POST to the API. The API is optional — every API call fails silently into local mode (`api()` in app.js ~line 513, `API_BASE = 'api/index.php?route='`).
+- **Errors surface on the page:** `init()` (app.js ~line 2065) wraps every start-up step in its own try/catch, and `window.onerror` writes the message into the red `#jsError` banner so a broken step is visible instead of silently killing the buttons.
+
+**app.js sections** (the file is organised by numbered comments — keep them):
+
+| Section | Lines (approx.) | Contents |
+|---|---|---|
+| 1 Helpers | 5 | `$`, `$$`, `escapeHtml`, date helpers, `shuffle`, data accessors (`lessons()`, `gameLevels()`, …), `getToken()` |
+| 2 i18n | 43 | `I18N` dictionaries (en/bn), `t(key)` |
+| 3 State | 185 | `STATE_KEY='cp_state'`, `USERS_KEY='cp_users'`, `defaultState()`, `loadState()` (validates saved arrays), `saveState()`, `levelOf()`, `addPoints()`, `awardBadge()`, `checkBadges()`, notifications, streak |
+| 3b Daily Task | 288 | `dailyTaskLevel()`, `dailyTaskSubject()`, `dailyTaskQuestion()`, `dailyTaskEntry()`, card HTML + wiring, 5-second auto-collapse |
+| 4 API helper | 510 | `API_BASE`, `api(route, method, body)`, `syncProgress/syncGame/syncQuiz` |
+| 5 Toast / theme / language | 529 | toast, confetti, bell/notifications UI, `applyTheme()`, `applyLang()`, `setLang()`, `setTheme()` |
+| 6 Tutor helpers | 584 | `tutorAnswer()` (local KB), `explainMistake()`, lesson code preview |
+| 7 Router | 630 | `parseRoute()`, `go()`, `render()`, `stopTimers()`, `hashchange` listener |
+| 8 Dashboard | 689 | `renderDashboard()`, weekly chart, daily task + stats |
+| 9 Lessons | 739 | Tracks, filters/sort/search/bookmarks, lesson detail, Prev/Next, Mark complete |
+| 10 Projects | 916 | Project list + detail |
+| 11 Game | 959 | Hero game: board, editor, `runGame()` (executes user code via `new Function`), level completion |
+| 12 Debug challenges | 1102 | `DEBUG_TEMPLATES` (15 JS templates), `generateDebugChallenge()`, detail view, 4-step explanation |
+| 13 Quiz | 1493 | `QUIZ_TEMPLATES` (~98), `quizQ()`, `generateQuizQuestions()`, `startQuiz()` (API-first + offline fallback), Back/Next, timer |
+| 15 AI Tutor | 1699 | `renderTutor()` (rule-based, local KB first, API `tutor` route) |
+| 16 Leaderboard, Certificate, Settings | 1734 | Leaderboard render (active-user IDs), certificate view, settings view |
+| 17 Auth | 1831 | `normalizeUsers()`, `getLocalUsers()`, `removeLegacyDemoUser()`, `doLogin()`, `doRegister()`, forgot/reset, logout |
+| 18 Global wiring & init | 2006 | `wireGlobal()`, `wireAuth()`, `init()` |
+
+(There is no Section 14 — the numbering jumps from 13 to 15. Do not "fix" it; tests and history refer to these numbers.)
+
+### Backend — API route table
+
+Base: `public/api/index.php?route=...` — every response is JSON `{"ok": true, ...}` or `{"ok": false, "error": "..."}`. Auth is a token (`cp_` + 32 hex chars) sent as `Authorization: Bearer <token>` or `?token=<token>` (see `getAuthUser()` in `config.php`).
+
+| Route | Method | Auth | What it does |
+|---|---|---|---|
+| `health` (or empty) | GET | No | Lists the service and all routes. |
+| `auth/register` | POST | No | `{name, email, password≥6}` → creates user, returns token + user (201). Duplicate email → 409. |
+| `auth/login` | POST | No | `{email, password}` → new token + user. Wrong credentials → 401. |
+| `auth/logout` | POST | Yes | Clears the stored token. |
+| `auth/forgot` | POST | No | `{email}` → stores a reset token and returns it (demo: no email is sent). |
+| `auth/reset` | POST | No | `{token, new_password≥6}` → resets password, returns a fresh login token. |
+| `profile` | GET | Yes | Returns the current user (no password hash). |
+| `profile` | POST | Yes | Updates `name`, `avatar` (emoji or base64, size-checked), `lang` (bn/en), `theme` (light/dark). |
+| `lessons` | GET | Optional | Guest: `{guest: true, total_lessons: 240, completed: []}`. Logged in: progress rows (`lesson_id`, `completed`, `code`, `updated_at`). `?subject=` / `?lesson_id=` filter. |
+| `progress` | POST | Yes | `{lesson_id, completed, code?}` — first-time completion awards **+10** (see §6). |
+| `game` | POST | Yes | `{level: "game-1"}` — awards **+30**. |
+| `quiz` | POST | Optional | `{score, total, pass}` — pass (default score/total ≥ 0.6) awards **+20**; guests get `points_awarded: 0`. |
+| `leaderboard` | GET | No | Top 20 registered users only (`id, name, points, weekly_points, level, avatar`), `ORDER BY weekly_points DESC, points DESC`. No fake users, no guests. |
+| `tutor` | POST | No | `{question}` → keyword-matched bilingual answer + code example (12-entry KB in `index.php`). |
+| `tutor/hint` | POST | Yes | **Legacy, unused by the frontend since v2.3.** 5 hints/user/day; 6th call → 429. Kept for backward compatibility. |
+| `quiz/generate` | GET or POST | No | `{subject: html\|css\|js\|All}` → 20 fresh questions (8 Basic / 7 Intermediate / 5 Advanced). See §5. |
+| `debug/generate` | GET | No | One random debug challenge (12 PHP templates, randomised names/values). |
+| `certificate` | GET | Yes | Eligible at level ≥ 5; otherwise `{eligible: false, required_level: 5}`. |
+| `notifications` | GET | Yes | User's notifications, newest first (max 50). |
+| `notifications` | POST | Yes | `{id}` marks one read, `{all: true}` marks all read. |
+| `settings` | POST | Yes | `{lang: bn\|en, theme: light\|dark}`. |
+
+Unknown route → `404 {"ok": false, "error": "Unknown route: ..."}`. Wrong method → `405`.
+
+### Database tables (created in `config.php` on first run)
+
+| Table | Columns (key facts) |
+|---|---|
+| `users` | `id` (PK), `name`, `email` (UNIQUE), `password_hash`, `avatar`, `points` (default 0), `weekly_points`, `streak`, `last_active` (DATE), `level` (default 1), `lang` ('bn'), `theme` ('light'), `reset_token`, `token`, `created_at` |
+| `progress` | `user_id` + `lesson_id` (composite PK), `completed`, `code`, `updated_at`; FK to `users(id)` ON DELETE CASCADE |
+| `notifications` | `id` (PK), `user_id`, `title`, `body`, `is_read`, `created_at` |
+| `hints` | `user_id` + `day` (composite PK), `count` — only used by the legacy `tutor/hint` route |
+
+**Points/streak logic** (`awardPoints()` in `config.php`): adds to `points` and `weekly_points`, recomputes `level = floor(points/100)+1`, updates the daily streak (same day → unchanged; yesterday → +1; otherwise → 1), stores `last_active = today`, and writes a "Level up!" notification when the level rises.
+
+---
+
+## 5. Data model (ডেটা মডেল)
+
+### `window.CODEPLAY_DATA` (`public/assets/js/data.js`)
+
+| Key | Lines (approx.) | Contents |
+|---|---|---|
+| `lessons` | 2–4286 | **240 lessons**: 80 `html` + 80 `css` + 80 `js`. |
+| `badges` | 4287–4360 | **8 badges** (see below). |
+| `projects` | 4361–4695 | **8 projects** with steps + starter/solution code. |
+| `gameLevels` | 4696–5226 | **12 hero-game levels**. |
+| `tutorKB` | 5227–5370 | **14 tutor knowledge entries** (frontend copy; the PHP API has its own 12-entry copy). |
+
+**Lesson** — `{id: "html-1", subject: "html"|"css"|"js", num: 1–80, level: "Basic"|"Intermediate"|"Advanced", title_bn, title_en, concept_bn, concept_en, starterCode, solutionCode, task_bn, task_en, checkNeedles: [strings that must appear in the learner's code]}`. Level bands by `num`: 1–30 Basic, 31–55 Intermediate, 56–80 Advanced. Lessons are grouped into 3 tracks, rendered as ordered lists per subject.
+
+**Game level** — `{id: "game-1", rows, cols, name_bn, name_en, topic_bn, topic_en, hint_bn, hint_en, hero: {x, y}, door: {x, y}, gems: [{x,y}], walls: [{x,y}], lava: [{x,y}], starterCode, requireLoop?, requireFunction?, requireIf?}`. The three `require*` flags (only on later levels) force the solution to contain a loop / a function / an `if`. The game engine (`runGame()`, app.js ~line 1016) runs the learner's code with `new Function('hero', 'moveUp', 'moveDown', 'moveLeft', 'moveRight', 'canMove', 'hasGem', 'collectGem', code)`. Hero API: `hero.moveUp(n)` / `moveDown(n)` / `moveLeft(n)` / `moveRight(n)`, `hero.canMove("right"|"left"|"up"|"down")`, `hero.hasGem()`, `hero.collectGem()` — bare `moveRight()` etc. also work. Gems are collected automatically by stepping on them; lava ends the run.
+
+**Quiz generator** — a quiz is **generated, never static** (the old 36-question bank was removed in v2.5). JS side: `QUIZ_TEMPLATES` (~98 `quizQ()` templates, app.js ~line 1334) + `generateQuizQuestions(subject, 20)` (app.js ~line 1442). PHP side: `quizGenerateQuestions()` (index.php) mirrors the same template bank. `startQuiz()` (app.js ~line 1602) tries the API route `quiz/generate` first, validates every question (exactly 4 options, integer answer 0–3), tops up to 20 from the local generator if the API returns fewer, and falls back fully offline if the API is unreachable. Question shape: `{id, subject, difficulty, q_bn, q_en, options[4], answer (0–3), explain_bn, explain_en}`. A quiz is 20 questions (8 Basic / 7 Intermediate / 5 Advanced), 30 s per question, pass ≥ 12/20, with Back/Next navigation (answers are stored per question; changing an answer recomputes the score).
+
+**Debug generator** — also generated only (the old 7 static challenges were removed in v2.5). JS side: `DEBUG_TEMPLATES` (15 templates, app.js ~line 1118) + `generateDebugChallenge()` (~line 1165). PHP side: `debugGenerateChallenge()` (12 templates). Challenge shape: `{id, subject, difficulty, title_bn/en, bug_bn/en, explanation_bn/en, buggyCode, fixedCode, timeLimit: 120}`. The UI gives a 120 s timer, a Check Fix button, and a Sample Answer after 3 wrong attempts; the explanation is always a numbered 4-step list (what the bug is → why it fails → what to change → fixed code + how to verify), shown on fail, on solve, and in the Sample Answer.
+
+**Project** — `{id, title_bn, title_en, desc_bn, desc_en, steps: [{title_bn, title_en, text_bn, text_en}] (5 steps), starterCode, solutionCode}`. The 8 projects: Personal Profile Page, Calculator, To-Do App, Landing Page, Quiz App, Image Gallery, Rock-Paper-Scissors Game, Countdown Timer.
+
+**Badges** — `{id, name_bn, name_en, desc_bn, desc_en, icon, condition}`. Rules in `checkBadges()` (app.js ~line 262):
+
+| Badge | Rule |
+|---|---|
+| `badge-first-lesson` | Complete 1 lesson |
+| `badge-100-points` | Reach 100 points |
+| `badge-500-points` | Reach 500 points |
+| `badge-level-5` | Reach level 5 |
+| `badge-game-hero` | Complete 6 game levels |
+| `badge-bug-hunter` | Solve 3 debug challenges |
+| `badge-streak-7` | 7-day streak |
+| `badge-quiz-master` | Score ≥ 80% in a quiz |
+
+### State + localStorage keys (app.js §3)
+
+`defaultState()` (app.js ~line 190) — `user` (null = guest), `guestName`, `completedLessons[]`, `completedProjects[]`, `completedGames[]`, `completedDebug[]`, `miniGamesWon[]` (legacy field from removed mini-games — harmless), `points`, `weeklyPoints[7]`, `streak`, `lastActiveDate`, `badges[]`, `bookmarks[]`, `lessonPointsAwarded[]`, `dailyTasks[]` (old scheme, ignored), `dailyTaskV2{}` (new scheme, keyed by date `YYYY-MM-DD` — see below), `guestAvatar`, `wrongStreak{}`, `lang` ('bn'), `theme` ('light'), `notifications[]`, `notifEnabled`, `quizResults[]`.
+
+| localStorage key | Contents |
+|---|---|
+| `cp_state` | The whole state object above (JSON). `loadState()` validates every array field and repairs bad values instead of crashing. |
+| `cp_users` | Local (offline) user list, JSON array. `getLocalUsers()` normalises it (`normalizeUsers()`, app.js ~line 1833): an object keyed by email becomes `Object.values()`, a single user object becomes `[user]`, anything else becomes `[]`. **Never assume this is an array without normalising — that was the v2.9 `users.some is not a function` bug.** |
+| `cp_token` | Login token (`cp_…`), sent as `Authorization: Bearer` by `api()`. |
+
+**Daily Task (v2.8+)** — self-contained in the dashboard card, no navigation. Level comes from completed lessons (0–29 Basic, 30–79 Intermediate, 80+ Advanced); subject is the next incomplete lesson's subject. One multiple-choice question from the quiz template pool, seeded by date + user (same all day, different the next day), stored in `state.dailyTaskV2[date]` as `{date, level, subject, q, selected, done, locked, closed, pointsAwarded}`. Correct → +5 once + streak; wrong → explanation shown and the task locks for the day (no re-submit). After submitting, the result shows ~5 s, then the card collapses to a slim bar ("✓ Ajker kaj shesh — agamikal notun task asbe") with a Dekho/Show toggle (read-only). Next day a new task opens.
+
+**Leaderboard (v2.9.1)** — the API returns `id` per user; the frontend shows `ID: <n>` + a green `● Active` / `● সক্রিয়` tag for active users (points > 0). Users with 0 points show no ID and a muted row.
+
+---
+
+## 6. Points & levels (পয়েন্ট ও লেভেল)
+
+| Action | Points | When |
+|---|---|---|
+| Complete a lesson | +10 | Once per lesson (`lessonPointsAwarded` guards it) |
+| Pass a quiz (≥ 12/20) | +20 | Per passed quiz (server also enforces pass ≥ 60%) |
+| Complete a game level | +30 | Once per level (`completedGames` guards it) |
+| Solve a debug challenge | +15 | Once per challenge id (`completedDebug` guards it) |
+| Daily task, correct answer | +5 | Once per day (`dailyTaskV2[date]`) |
+
+- **Level = `floor(points / 100) + 1`** (`levelOf()`, app.js ~line 231; same formula in PHP `awardPoints()`).
+- **Streak** counts consecutive days with any point award (see `awardPoints()` / `checkStreak()`).
+- **Certificate:** printable at Level 5 (`certificate` route; frontend certificate view).
+- Guests earn points locally; only logged-in users sync points to the server (guests get `points_awarded: 0` from the quiz route with a "log in" message).
+
+---
+
+## 7. How to add things (নতুন কিছু যোগ করা)
+
+### Add a lesson
+
+1. Open `public/assets/js/data.js`, find the `lessons` array (line 2) and the right subject block (`html-1`…`html-80`, then `css-…`, then `js-…`).
+2. Copy a neighbouring lesson object and change: `id` (e.g. `"html-81"` — keep the `subject-num` pattern), `num` (81), `level` (`Basic`/`Intermediate`/`Advanced` by number), `title_bn`/`title_en`, `concept_bn`/`concept_en`, `task_bn`/`task_en`.
+3. Write `starterCode` (what the learner starts with) and `solutionCode` (a correct answer).
+4. Set `checkNeedles`: the exact strings the learner's code must contain (the editor checks them with `String.indexOf`, app.js `explainMistake()` ~line 604). Keep needles short and unique, e.g. `"<h1>"`, `"display: flex"`.
+5. Keep the array sorted by `num` inside each subject — the lesson lists sort by `num` anyway (`trackLessons()`, app.js ~line 756), but humans read it in order.
+6. Check: `node --check public/assets/js/data.js` won't validate the data — instead run the data audit (`node -e` loading `CODEPLAY_DATA` and counting lessons per subject: expect 81 for that subject). Note the API's `total_lessons: 240` is hard-coded in `index.php` (`lessons` route) — update it if you change the count.
+
+### Add a game level
+
+1. Open `public/assets/js/data.js`, `gameLevels` array (~line 4696). Copy the last level object.
+2. Set a new `id` (`"game-13"`), `rows`/`cols` (5×5 or 6×6), `name_bn`/`name_en`, `topic_bn`/`topic_en`, `hint_bn`/`hint_en`.
+3. Lay out the board with coordinates: `hero: {x, y}`, `door: {x, y}`, `gems: [{x, y}]`, `walls: [{x, y}]`, `lava: [{x, y}]`. `(0,0)` is the top-left.
+4. Write `starterCode` using the hero API (`hero.moveRight(n)`, `hero.moveDown(n)`, `hero.canMove("right")`, …) and test-solve it yourself through the engine — a level that cannot be solved will never award points.
+5. Optionally add `requireLoop: true`, `requireFunction: true` and/or `requireIf: true` to force the learner to use that construct (the engine checks the submitted code for it).
+6. Check: load the Game view, run your starter code on the new level, confirm the door opens and +30 is awarded once; re-running must not award again.
+
+### Add a quiz template
+
+1. **JS bank:** open `public/assets/js/app.js`, `QUIZ_TEMPLATES` (~line 1334). Each entry is `{subject, difficulty, make: function (r) { return quizQ(...); }}`. `quizQ()` (~line 1301) takes `(subject, difficulty, q_bn, q_en, correct, wrongs[3], explain_bn, explain_en)` — exactly 1 correct + 3 wrongs; options are shuffled automatically.
+2. **PHP bank:** mirror the same template in `public/api/index.php`, `quizGenerateQuestions()` — `quizQPhp()` has the same 8 arguments. (The frontend tops up from the JS bank if the API returns fewer than 20, but keeping both banks in sync is what makes the API path return a full set.)
+3. Use randomised values where it fits (see the existing `$name`/`$a`/`$b`/`$num` variables in the PHP bank and the `r` seeded-random helper in the JS bank) so repeated quizzes differ.
+4. Keep `q_bn` and `q_en` asking the same question, and keep the explanation to one or two sentences.
+5. Check: call `quiz/generate` (or run the JS `generateQuizQuestions('All', 20)`) and confirm you get 20 questions, each with 4 unique options and an integer `answer` 0–3. A template that returns fewer than 4 unique options is dropped (`quizQPhp` returns `null`).
+
+### Add a project
+
+1. Open `public/assets/js/data.js`, `projects` array (~line 4361). Copy a project object.
+2. Set a new `id` (e.g. `"project-timer"`), `title_bn`/`title_en`, `desc_bn`/`desc_en`.
+3. Write 5 `steps`, each `{title_bn, title_en, text_bn, text_en}` — a short build order a beginner can follow.
+4. Write `starterCode` (a skeleton with a comment) and `solutionCode` (a complete, working single-file example).
+5. Check: open the Projects view, confirm the new card renders and its detail view shows all 5 steps.
+
+---
+
+## 8. Common pitfalls (সাধারণ ভুল)
+
+- **Deleting `C:\xampp\htdocs\codeplay` deletes the SQLite database.** Accounts, points and progress live in `database/codeplay.sqlite`, inside the project folder. Back up `database/` before replacing the folder (see README "How to run").
+- **Browser cache hides new versions.** CSS/JS are loaded with a cache-bust query (`?v=1` in `index.html`). When you change a version, bump the `?v=` value **and** the footer version (`#appVersion` in `index.html`) together, and hard-refresh with `Ctrl+Shift+R`.
+- **The red `#jsError` banner is a feature, not a bug.** `window.onerror` (app.js `init()`) shows the exact JS error on the page. If a user reports a red banner, ask them to copy its text — it names the failing function.
+- **Never trust `localStorage` values to be the right type.** `loadState()` validates arrays and `getLocalUsers()` normalises `cp_users` for a reason (see §5). Any new localStorage read must validate before calling `.some()` / `.map()` / `.filter()`.
+- **The API is optional; the frontend must work offline.** Every API call goes through `api()` with a silent fallback. If you add a new route, add a local fallback in `app.js` (quiz/debug generators are the model to copy).
+- **Do not invent static quiz/debug banks.** Both are generator-only since v2.5. New questions/challenges go into the template banks (§7), not into `data.js` as fixed lists.
+- **No CDN, no build step.** Do not add external scripts, fonts or libraries — the app must run from a plain folder with `php -S` or XAMPP.
+- **Section numbers in `app.js` skip 14** (13 Quiz → 15 Tutor). Leave it as is.
+- **PHP has no `mbstring` guarantee.** The codebase deliberately avoids `mb_*` functions (see `tutorAnswer()` in `index.php`) — do not introduce them.
