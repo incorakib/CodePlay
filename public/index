@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<!--
+  Codeplay — index.html (v1.4.12)
+  ==========================
+  The ONLY page of the app. Static shell for the single-page app (SPA):
+  sidebar navigation, top bar (menu / language / theme / settings / bell /
+  avatar), <main id="view"> where app.js renders every view, and the auth
+  modal (login / register / forgot password). A static landing hero is
+  included so the page is readable before JavaScript runs; app.js
+  replaces #view on routing.
+  Loads: assets/css/style.css, assets/js/data.js, assets/js/app.js
+  (all deferred, cache-busted with ?v=1.4.12 — bump on every release).
+  No external scripts, fonts or CDN.
+  Depends on: style.css for all styling; data.js + app.js for behaviour.
+  See DEVELOPER_GUIDE.md §2 and §4 for the full map.
+-->
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Codeplay — Learn coding through play. Play. Learn. Grow. HTML, CSS and JavaScript in Bengali and English.">
+  <title>Codeplay — Play. Learn. Grow.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Kaushan+Script&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/style.css?v=1.4.12">
+  <script defer src="assets/js/data.js?v=1.4.12"></script>
+  <script defer src="assets/js/app.js?v=1.4.12"></script>
+</head>
+<body>
+  <div class="app">
+    <!-- ============ SIDEBAR ============ -->
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <a class="logo" href="#/" data-route="dashboard">
+        <span class="logo-emoji" aria-hidden="true">🎮</span>
+        <span class="logo-text">Codeplay</span>
+      </a>
+      <p class="logo-tagline" data-i18n="app.tagline">Play. Learn. Grow.</p>
+
+      <nav class="nav" aria-label="Sections">
+        <a class="nav-item active" href="#/dashboard" id="nav-dashboard" data-route="dashboard"><span class="nav-icon" aria-hidden="true">🏠</span><span data-i18n="nav.dashboard">Dashboard</span></a>
+        <a class="nav-item" href="#/lessons" id="nav-lessons" data-route="lessons"><span class="nav-icon" aria-hidden="true">📚</span><span data-i18n="nav.lessons">Lessons</span></a>
+        <a class="nav-item" href="#/projects" id="nav-projects" data-route="projects"><span class="nav-icon" aria-hidden="true">💻</span><span data-i18n="nav.projects">Projects</span></a>
+        <a class="nav-item" href="#/game" id="nav-game" data-route="game"><span class="nav-icon" aria-hidden="true">🎮</span><span data-i18n="nav.game">Coding Games</span></a>
+        <a class="nav-item" href="#/debug" id="nav-debug" data-route="debug"><span class="nav-icon" aria-hidden="true">🐞</span><span data-i18n="nav.debug">Debug Challenge</span></a>
+        <a class="nav-item" href="#/quiz" id="nav-quiz" data-route="quiz"><span class="nav-icon" aria-hidden="true">❓</span><span data-i18n="nav.quiz">Interactive Quiz</span></a>
+        <a class="nav-item" href="#/tutor" id="nav-tutor" data-route="tutor"><span class="nav-icon" aria-hidden="true">🤖</span><span data-i18n="nav.tutor">AI Tutor</span></a>
+        <a class="nav-item" href="#/leaderboard" id="nav-leaderboard" data-route="leaderboard"><span class="nav-icon" aria-hidden="true">🏆</span><span data-i18n="nav.leaderboard">Leaderboard</span></a>
+        <a class="nav-item" href="#/certificate" id="nav-certificate" data-route="certificate"><span class="nav-icon" aria-hidden="true">🎓</span><span data-i18n="nav.certificate">Certificate</span></a>
+        <a class="nav-item" href="#/settings" id="nav-settings" data-route="settings"><span class="nav-icon" aria-hidden="true">⚙️</span><span data-i18n="nav.settings">Settings</span></a>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div id="authBox" class="auth-box">
+          <button class="btn btn-primary btn-block" type="button" data-auth-open="login" data-i18n="auth.login">Login</button>
+          <button class="btn btn-outline btn-block btn-light" type="button" data-auth-open="register" data-i18n="auth.register">Register</button>
+        </div>
+        <p class="sidebar-footer">Codeplay — <span data-i18n="app.tagline">Play. Learn. Grow.</span></p>
+      </div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebarOverlay" aria-hidden="true"></div>
+
+    <!-- ============ MAIN COLUMN ============ -->
+    <div class="main-col">
+      <header class="topbar">
+        <button class="icon-btn menu-btn" id="menuBtn" type="button" aria-label="Open menu" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <h1 class="page-title" id="pageTitle">Dashboard</h1>
+
+        <div class="topbar-actions">
+          <button class="btn btn-outline lang-toggle" id="langToggle" type="button" aria-label="Switch language">বাংলা / EN</button>
+          <button class="icon-btn" id="themeToggle" type="button" aria-label="Toggle dark mode">🌙</button>
+          <button class="icon-btn" id="settingsBtn" type="button" aria-label="Settings">⚙️</button>
+          <div class="bell-wrap">
+            <button class="icon-btn" id="bellBtn" type="button" aria-label="Notifications" aria-expanded="false" aria-controls="notifPanel">🔔<span class="bell-badge" id="bellCount">0</span></button>
+            <div class="notif-panel hidden" id="notifPanel" role="region" aria-label="Notifications">
+              <div class="notif-header">
+                <strong data-i18n="notif.title">Notifications</strong>
+                <button class="link-btn" type="button" id="notifClear" data-i18n="notif.clear">Clear all</button>
+              </div>
+              <ul class="notif-list" id="notifList"></ul>
+              <p class="notif-empty" data-i18n="notif.empty">No notifications yet.</p>
+            </div>
+          </div>
+          <span class="avatar" id="topAvatar" aria-label="Your avatar">🎮</span>
+        </div>
+      </header>
+
+      <div id="jsError" style="display:none;background:#fee2e2;color:#991b1b;padding:10px 14px;margin:10px 16px 0;border-radius:8px;font-weight:700"></div>
+      <main id="view">
+        <!-- Static landing hero: visible before JS runs; app.js replaces #view on routing -->
+        <section class="hero" id="landingHero">
+          <div class="hero-particles" aria-hidden="true"><span class="particle"></span><span class="particle"></span><span class="particle"></span><span class="particle"></span><span class="particle"></span><span class="particle"></span><span class="particle"></span><span class="particle"></span></div>
+          <div class="hero-text">
+            <h2 class="hero-title"><span data-i18n="hero.titleA">Learn Coding Through </span><span class="hero-title-play" data-i18n="hero.titlePlay">Play</span></h2>
+            <p class="hero-subtitle" data-i18n="hero.subtitle">Play. Learn. Grow.</p>
+            <p class="hero-desc" data-i18n="hero.desc">Learn HTML, CSS and JavaScript step by step — in Bengali and English — with games, quizzes, projects and an AI tutor.</p>
+            <div class="hero-actions">
+              <span class="btn-glow-wrap"><span class="btn-glow" aria-hidden="true"></span><a class="btn btn-primary btn-lg" href="#/lessons" data-i18n="hero.start">Start Learning</a></span>
+            </div>
+          </div>
+          <div class="hero-art">
+            <img src="assets/img/hero-boy.png" alt="" class="hero-img">
+            <div class="hero-floaties" aria-hidden="true"><span class="floatie floatie-code">&lt;/&gt;</span><span class="floatie floatie-star">✦</span><span class="floatie floatie-pad">🎮</span><span class="floatie floatie-trophy">🏆</span><span class="floatie floatie-brace">{ }</span></div>
+          </div>
+        </section>
+
+        <section class="feature-grid" aria-label="Ways to learn">
+          <article class="card feature-card feature-card--games">
+            <div class="feature-emoji" aria-hidden="true">🎮</div>
+            <h3 data-i18n="feature.games.title">Coding Games</h3>
+            <p data-i18n="feature.games.text">Collect gems, dodge lava and reach the door — learn logic while you play.</p>
+            <a class="link-arrow" href="#/game" data-i18n="feature.games.link">Play now →</a>
+          </article>
+          <article class="card feature-card feature-card--quiz">
+            <div class="feature-emoji" aria-hidden="true">✓</div>
+            <h3 data-i18n="feature.quiz.title">Interactive Quiz</h3>
+            <p data-i18n="feature.quiz.text">Test yourself with quick quizzes and earn points for every correct answer.</p>
+            <a class="link-arrow" href="#/quiz" data-i18n="feature.quiz.link">Take a quiz →</a>
+          </article>
+          <article class="card feature-card feature-card--tutor">
+            <div class="feature-emoji" aria-hidden="true">🤖</div>
+            <h3 data-i18n="feature.tutor.title">AI Tutor</h3>
+            <p data-i18n="feature.tutor.text">Ask questions, get hints and fix bugs with your friendly AI coding tutor.</p>
+            <a class="link-arrow" href="#/tutor" data-i18n="feature.tutor.link">Ask the tutor →</a>
+          </article>
+        </section>
+
+        <noscript>
+          <section class="card noscript-card">
+            <h2>Codeplay needs JavaScript</h2>
+            <p>Please enable JavaScript to use lessons, games, quizzes and the AI tutor. You can still read about Codeplay above: learn HTML, CSS and JavaScript through play, in Bengali and English.</p>
+          </section>
+        </noscript>
+      </main>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- ============ AUTH MODAL ============ -->
+  <div id="authModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+    <div class="modal-backdrop" data-auth-close></div>
+    <div class="modal-card">
+      <button class="modal-close" id="closeAuth" type="button" aria-label="Close">✕</button>
+      <h2 id="authModalTitle">🎮 Codeplay</h2>
+      <p class="modal-subtitle" data-i18n="auth.subtitle">Play. Learn. Grow. — খেলো, শেখো, এগিয়ে যাও।</p>
+
+      <div class="tabs" role="tablist">
+        <button class="tab active" type="button" id="tabLogin" role="tab" aria-selected="true" data-auth-tab="login" data-i18n="auth.login">Login</button>
+        <button class="tab" type="button" id="tabRegister" role="tab" aria-selected="false" data-auth-tab="register" data-i18n="auth.register">Register</button>
+      </div>
+
+      <form class="auth-form" id="loginForm">
+        <label for="loginEmail" data-i18n="auth.email">Email</label>
+        <input type="email" id="loginEmail" name="email" required autocomplete="email" placeholder="you@example.com">
+        <label for="loginPassword" data-i18n="auth.password">Password</label>
+        <div class="password-wrap">
+          <input type="password" id="loginPassword" name="password" required autocomplete="current-password" placeholder="••••••••">
+          <button class="password-toggle" type="button" data-password-toggle="loginPassword" aria-label="Show password" title="Show password" data-i18n-aria-label="auth.showPassword" data-i18n-title="auth.showPassword">👁️</button>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit" id="loginBtn" data-i18n="auth.login">Login</button>
+        <button class="link-btn" type="button" id="forgotLink" data-auth-show="forgot" data-i18n="auth.forgot">Forgot password?</button>
+      </form>
+
+      <form class="auth-form hidden" id="registerForm">
+        <label for="registerName" data-i18n="auth.name">Name</label>
+        <input type="text" id="registerName" name="name" required autocomplete="name" placeholder="Your name" data-i18n-placeholder="name">
+        <label for="registerEmail" data-i18n="auth.email">Email</label>
+        <input type="email" id="registerEmail" name="email" required autocomplete="email" placeholder="you@example.com">
+        <label for="registerPassword" data-i18n="auth.password">Password</label>
+        <div class="password-wrap">
+          <input type="password" id="registerPassword" name="password" required autocomplete="new-password" placeholder="••••••••" minlength="6">
+          <button class="password-toggle" type="button" data-password-toggle="registerPassword" aria-label="Show password" title="Show password" data-i18n-aria-label="auth.showPassword" data-i18n-title="auth.showPassword">👁️</button>
+        </div>
+        <button class="btn btn-primary btn-block" type="submit" id="registerBtn" data-i18n="auth.register">Register</button>
+      </form>
+
+      <form class="auth-form hidden" id="forgotForm">
+        <p class="form-note" data-i18n="auth.forgotNote">Enter your email and we will show a password-reset token (demo).</p>
+        <label for="forgotEmail" data-i18n="auth.email">Email</label>
+        <input type="email" id="forgotEmail" name="email" required autocomplete="email" placeholder="you@example.com">
+        <button class="btn btn-primary btn-block" type="submit" id="forgotBtn" data-i18n="auth.sendReset">Send reset link</button>
+        <p class="reset-token hidden" id="resetTokenBox"><span data-i18n="auth.resetToken">Your reset token:</span> <code id="resetToken"></code></p>
+        <div id="resetForm" class="hidden" style="margin-top:12px">
+          <label for="resetTokenInput" data-i18n="resetTokenLabel">Reset token</label>
+          <input type="text" id="resetTokenInput" placeholder="cp_reset_..." autocomplete="off">
+          <label for="resetNewPassword" data-i18n="newPasswordLabel">New password</label>
+          <div class="password-wrap">
+            <input type="password" id="resetNewPassword" placeholder="••••••••" minlength="6" autocomplete="new-password">
+            <button class="password-toggle" type="button" data-password-toggle="resetNewPassword" aria-label="Show password" title="Show password" data-i18n-aria-label="auth.showPassword" data-i18n-title="auth.showPassword">👁️</button>
+          </div>
+          <button class="btn btn-primary btn-block" type="button" id="resetBtn" style="margin-top:12px" data-i18n="resetPasswordBtn">Reset password</button>
+        </div>
+        <button class="link-btn" type="button" data-auth-show="login" data-i18n="auth.backToLogin">← Back to login</button>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
