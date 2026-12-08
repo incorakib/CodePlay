@@ -1,0 +1,56 @@
+# Codeplay — Package & Maintenance Guide
+
+This project intentionally uses a lightweight, dependency-free architecture:
+- **Frontend:** semantic HTML, modular CSS, vanilla JavaScript
+- **Backend:** PHP 8+ API with PDO + SQLite
+- **No build step or external CDN is required**
+
+## Source map
+
+| Area | File | Responsibility |
+|---|---|---|
+| HTML shell | `public/index.html` | App shell, navigation landmarks, modal and asset loading |
+| Styles | `public/assets/css/style.css` | Design tokens, layout, components, responsive and print styles |
+| App logic | `public/assets/js/app.js` | State, routing, rendering, events, API integration and feature controllers |
+| Content | `public/assets/js/data.js` | Lesson, game, badge, project and tutor knowledge-base data |
+| API bootstrap | `public/api/config.php` | SQLite connection, schema setup, auth and shared API helpers |
+| API routes | `public/api/index.php` | Request routing, validation and JSON endpoints |
+| API reference | `docs/API.md` | Endpoint documentation and request/response examples |
+
+## Design and code conventions
+
+1. Keep HTML structure in `index.html`; avoid embedding large style or application scripts there.
+2. Keep visual rules in `style.css`. Prefer existing component patterns and responsive breakpoints.
+3. Keep application behavior in `app.js`; keep static learning content in `data.js`.
+4. Keep API initialization and shared helpers in `config.php`; implement endpoints in `index.php`.
+5. Use descriptive names, small focused functions, and comments for non-obvious behavior.
+6. Escape user-provided content before inserting it into HTML.
+7. Do not commit generated SQLite database files. `.gitignore` already excludes them.
+8. When changing API behavior, update `docs/API.md` and test both guest and authenticated flows.
+
+## Important architecture note
+
+The current frontend is a single-page application using URL hashes and vanilla JavaScript.
+`app.js` is kept as one browser-loaded file to preserve the current runtime and avoid
+introducing a bundler/build process. Its numbered section comments separate the feature
+areas. A future refactor can move those sections into ES modules, but that should be done
+as a dedicated change with regression testing.
+
+## Validation
+
+Run these checks from the project root:
+
+```bash
+node --check public/assets/js/app.js
+node --check public/assets/js/data.js
+php -l public/api/config.php
+php -l public/api/index.php
+```
+
+Start locally with:
+
+```bash
+php -S localhost:8000 -t public
+```
+
+Then open `http://localhost:8000/`. PHP 8+ and the `pdo_sqlite` extension are required.
