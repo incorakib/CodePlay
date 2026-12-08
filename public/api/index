@@ -1,0 +1,740 @@
+<?php
+// Codeplay API router: single entry point, dispatching on ?route=...
+// ---------------------------------------------------------------------------
+// Codeplay — index.php (v1.2.9): the API router. Single entry point — every
+// request is `index.php?route=<name>` (GET or POST, JSON in/out).
+//   - Dispatch: switch ($route) near the end of this file; unknown
+//     routes return 404, wrong methods 405. See the route table in
+//     DEVELOPER_GUIDE.md §4 and the full reference in docs/API.md.
+//   - Also holds: $tutorKB (12-entry rule-based tutor base) +
+//     tutorAnswer(); debugGenerateChallenge() (12 PHP templates);
+//     quizQPhp() + quizGenerateQuestions() (98-template quiz bank,
+//     20 questions: 8 Basic / 7 Intermediate / 5 Advanced).
+//   - Requires config.php (DB, helpers, auth). All DB access uses
+//     prepared statements; no mbstring functions are used anywhere
+//     (the VM may not have mbstring — see tutorAnswer()).
+// ---------------------------------------------------------------------------
+declare(strict_types=1);
+
+require __DIR__ . '/config.php';
+
+$route = trim((string) ($_GET['route'] ?? ''), '/');
+$method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+$body = getJsonBody();
+$user = getAuthUser($pdo);
+
+// Small built-in tutor knowledge base (rule-based keyword matching).
+$tutorKB = [
+    ['keywords' => ['html', 'tag', 'ট্যাগ'], 'answer_bn' => 'HTML ট্যাগ দিয়ে কনটেন্ট চিহ্নিত করা হয়, যেমন <h1> শিরোনাম ও <p> অনুচ্ছেদ।', 'answer_en' => 'HTML tags mark up content, e.g. <h1> for a heading and <p> for a paragraph.', 'code' => "<h1>Hello</h1>\n<p>Welcome!</p>"],
+    ['keywords' => ['flexbox', 'flex', 'ফ্লেক্স'], 'answer_bn' => 'Flexbox দিয়ে আইটেম এক লাইনে সাজানো যায়। display: flex দিলে কনটেইনার ফ্লেক্স হয়।', 'answer_en' => 'Flexbox arranges items in a row. display: flex makes a flex container.', 'code' => ".container {\n  display: flex;\n  justify-content: center;\n}"],
+    ['keywords' => ['grid', 'গ্রিড'], 'answer_bn' => 'CSS Grid দিয়ে সারি-কলামের লেআউট হয়। display: grid ও grid-template-columns ব্যবহার করো।', 'answer_en' => 'CSS Grid creates row-and-column layouts. Use display: grid and grid-template-columns.', 'code' => ".grid {\n  display: grid;\n  grid-template-columns: 1fr 1fr 1fr;\n}"],
+    ['keywords' => ['color', 'colour', 'রং'], 'answer_bn' => 'CSS-এ রং নাম, hex (#7C3AED), rgb বা rgba দিয়ে দেওয়া যায়।', 'answer_en' => 'In CSS, colours can be a name, hex (#7C3AED), rgb or rgba.', 'code' => "h1 {\n  color: #7C3AED;\n}"],
+    ['keywords' => ['variable', 'ভেরিয়েবল', 'let', 'const'], 'answer_bn' => 'let দিয়ে বদলানো যায় এমন ভেরিয়েবল ও const দিয়ে অপরিবর্তনীয় ভেরিয়েবল বানানো হয়।', 'answer_en' => 'Use let for a changeable variable and const for one that cannot be reassigned.', 'code' => "let name = \"Nahid\";\nconst age = 20;"],
+    ['keywords' => ['function', 'ফাংশন'], 'answer_bn' => 'function দিয়ে পুনঃব্যবহারযোগ্য কোডের ব্লক বানানো হয়; return দিয়ে মান ফেরানো যায়।', 'answer_en' => 'A function is a reusable block of code; return sends a value back.', 'code' => "function add(a, b) {\n  return a + b;\n}"],
+    ['keywords' => ['loop', 'লুপ', 'for'], 'answer_bn' => 'for লুপ দিয়ে একই কাজ বারবার করা যায়।', 'answer_en' => 'A for loop repeats work while its condition is true.', 'code' => "for (let i = 1; i <= 5; i++) {\n  console.log(i);\n}"],
+    ['keywords' => ['array', 'অ্যারে'], 'answer_bn' => 'অ্যারে হলো মানের তালিকা; ইনডেক্স 0 থেকে শুরু হয়। push, map ও filter ব্যবহার করো।', 'answer_en' => 'An array is a list of values; indexes start at 0. Use push, map and filter.', 'code' => "let fruits = [\"Apple\", \"Mango\"];\nfruits.push(\"Banana\");"],
+    ['keywords' => ['dom', 'document', 'ডম'], 'answer_bn' => 'DOM দিয়ে জাভাস্ক্রিপ্ট HTML-কে ধরতে ও বদলাতে পারে। document.querySelector ব্যবহার করো।', 'answer_en' => 'The DOM lets JavaScript select and change HTML. Use document.querySelector.', 'code' => "let h = document.querySelector(\"h1\");\nh.textContent = \"Hello Codeplay\";"],
+    ['keywords' => ['event', 'click', 'ইভেন্ট'], 'answer_bn' => 'addEventListener দিয়ে ক্লিকের মতো ঘটনায় প্রতিক্রিয়া জানানো যায়।', 'answer_en' => 'addEventListener lets code react to events such as a click.', 'code' => "btn.addEventListener(\"click\", () => {\n  alert(\"Clicked!\");\n});"],
+    ['keywords' => ['promise', 'async', 'await', 'প্রমিস'], 'answer_bn' => 'Promise দিয়ে ভবিষ্যতের ফল ধরা হয়। await দিয়ে অপেক্ষা করা যায়, try/catch দিয়ে এরর ধরা যায়।', 'answer_en' => 'A Promise represents a future result. await waits for it; try/catch handles errors.', 'code' => "async function load() {\n  let res = await fetch(\"/api/data\");\n  let data = await res.json();\n}"],
+    ['keywords' => ['debug', 'error', 'bug', 'ভুল'], 'answer_bn' => 'ডিবাগ করার সময় console.log দিয়ে মান দেখো ও DevTools-এর Console ট্যাব খোলো।', 'answer_en' => 'To debug, inspect values with console.log and open the DevTools Console tab.', 'code' => "console.log(\"value:\", myVar);"],
+];
+
+function tutorAnswer(string $question, array $kb): array
+{
+    // Plain string functions: UTF-8 byte-safe for substring search
+    // (Bengali has no case folding) and no mbstring dependency.
+    $q = strtolower($question);
+    $best = null;
+    $bestScore = 0;
+    foreach ($kb as $entry) {
+        $score = 0;
+        foreach ($entry['keywords'] as $kw) {
+            if (strpos($q, strtolower($kw)) !== false) {
+                $score++;
+            }
+        }
+        if ($score > $bestScore) {
+            $bestScore = $score;
+            $best = $entry;
+        }
+    }
+    if ($best === null) {
+        return [
+            'answer_bn' => 'দুঃখিত, এই প্রশ্নের উত্তর আমার জানা নেই। HTML, CSS বা JavaScript সম্পর্কে জিজ্ঞেস করো — যেমন "flexbox কী?" বা "loop কীভাবে কাজ করে?"',
+            'answer_en' => 'Sorry, I do not know the answer to that yet. Ask about HTML, CSS or JavaScript — for example "What is flexbox?" or "How does a loop work?"',
+            'code' => '',
+        ];
+    }
+    return ['answer_bn' => $best['answer_bn'], 'answer_en' => $best['answer_en'], 'code' => $best['code']];
+}
+
+// v2.4 — AI Debug Generator (server-side): randomized bug templates.
+function debugGenerateChallenge(): array
+{
+    $names = ['score', 'total', 'price', 'count', 'age', 'marks', 'userName', 'message'];
+    $texts = ['Hello', 'Welcome', 'Codeplay', 'Learn Coding', 'Start Here'];
+    $colors = ['#7C3AED', '#DC2626', '#059669', '#2563EB'];
+    $pick = static function (array $a) { return $a[array_rand($a)]; };
+    $name = $pick($names);
+    $text = $pick($texts);
+    $color = $pick($colors);
+    $num = random_int(10, 99);
+    $templates = [
+        ['subject' => 'html', 'difficulty' => 'Easy', 'title_bn' => 'বন্ধ না হওয়া ট্যাগ', 'title_en' => 'Unclosed Tag',
+            'bug_bn' => 'একটি ট্যাগ খোলা হয়েছে কিন্তু বন্ধ করা হয়নি।', 'bug_en' => 'A tag was opened but never closed.',
+            'buggy' => '<p>' . $text, 'fixed' => '<p>' . $text . '</p>'],
+        ['subject' => 'html', 'difficulty' => 'Easy', 'title_bn' => 'ভুল অ্যাট্রিবিউট', 'title_en' => 'Wrong Attribute',
+            'bug_bn' => 'লিংকের অ্যাট্রিবিউটের বানান ভুল — ব্রাউজার লিংকটি চিনতে পারছে না।', 'bug_en' => 'The link attribute is misspelled — the browser does not recognise the link.',
+            'buggy' => '<a herf="https://codeplay.example">' . $text . '</a>', 'fixed' => '<a href="https://codeplay.example">' . $text . '</a>'],
+        ['subject' => 'html', 'difficulty' => 'Easy', 'title_bn' => 'কোটেশন চিহ্ন নেই', 'title_en' => 'Missing Quote',
+            'bug_bn' => 'অ্যাট্রিবিউটের মানের কোটেশন চিহ্ন বন্ধ করা হয়নি।', 'bug_en' => 'The closing quote of an attribute value is missing.',
+            'buggy' => "<div class=\"card>\n  <p>Hello</p>\n</div>", 'fixed' => "<div class=\"card\">\n  <p>Hello</p>\n</div>"],
+        ['subject' => 'css', 'difficulty' => 'Easy', 'title_bn' => 'CSS বানান ভুল', 'title_en' => 'CSS Property Typo',
+            'bug_bn' => 'CSS প্রপার্টির বানান ভুল — ব্রাউজার ভুল বানান উপেক্ষা করে।', 'bug_en' => 'A CSS property is misspelled — the browser ignores misspelled properties.',
+            'buggy' => "h1 {\n  colour: " . $color . ";\n}", 'fixed' => "h1 {\n  color: " . $color . ";\n}"],
+        ['subject' => 'css', 'difficulty' => 'Easy', 'title_bn' => 'সেমিকোলন নেই', 'title_en' => 'Missing Semicolon',
+            'bug_bn' => 'একটি CSS ঘোষণার শেষে সেমিকোলন নেই, তাই পরের লাইনটি কাজ করছে না।', 'bug_en' => 'A CSS declaration is missing its semicolon, so the next line is ignored.',
+            'buggy' => "h1 {\n  color: " . $color . "\n  font-size: 24px;\n}", 'fixed' => "h1 {\n  color: " . $color . ";\n  font-size: 24px;\n}"],
+        ['subject' => 'css', 'difficulty' => 'Medium', 'title_bn' => 'ভুল সিলেক্টর', 'title_en' => 'Wrong Selector',
+            'bug_bn' => 'ক্লাসের জন্য . আর আইডির জন্য # লাগে — এখানে উল্টো ব্যবহার হয়েছে।', 'bug_en' => 'Classes need . and ids need # — here they are swapped.',
+            'buggy' => "#card {\n  color: " . $color . ";\n}", 'fixed' => ".card {\n  color: " . $color . ";\n}"],
+        ['subject' => 'js', 'difficulty' => 'Easy', 'title_bn' => '= বনাম ===', 'title_en' => '= vs ===',
+            'bug_bn' => 'if-এর ভেতরে = দিয়ে মান বসানো হয়েছে; তুলনা করতে === লাগে।', 'bug_en' => 'Inside if, = assigns a value; comparison needs ===.',
+            'buggy' => "let " . $name . " = " . $num . ";\nif (" . $name . " = " . $num . ") {\n  console.log(\"Match\");\n}",
+            'fixed' => "let " . $name . " = " . $num . ";\nif (" . $name . " === " . $num . ") {\n  console.log(\"Match\");\n}"],
+        ['subject' => 'js', 'difficulty' => 'Medium', 'title_bn' => 'অফ-বাই-ওয়ান লুপ', 'title_en' => 'Off-by-One Loop',
+            'bug_bn' => 'লুপটি অ্যারের সীমার এক ঘর বেশি যাচ্ছে — শেষে undefined পাওয়া যায়।', 'bug_en' => 'The loop runs one step past the end of the array and reads undefined.',
+            'buggy' => "let " . $name . " = [1, 2, 3];\nfor (let i = 0; i <= " . $name . ".length; i++) {\n  console.log(" . $name . "[i]);\n}",
+            'fixed' => "let " . $name . " = [1, 2, 3];\nfor (let i = 0; i < " . $name . ".length; i++) {\n  console.log(" . $name . "[i]);\n}"],
+        ['subject' => 'js', 'difficulty' => 'Medium', 'title_bn' => 'অপরিচিত ভেরিয়েবল', 'title_en' => 'Undefined Variable',
+            'bug_bn' => 'যে ভেরিয়েবলটি ব্যবহার করা হয়েছে, সেটি কোথাও তৈরি করা হয়নি।', 'bug_en' => 'The variable being used was never declared anywhere.',
+            'buggy' => "let name = \"Nahid\";\nconsole.log(userName);",
+            'fixed' => "let userName = \"Nahid\";\nconsole.log(userName);"],
+        ['subject' => 'js', 'difficulty' => 'Hard', 'title_bn' => 'getElementById বানান ভুল', 'title_en' => 'getElementById Typo',
+            'bug_bn' => 'DOM ফাংশনের নামের বানান ভুল — জাভাস্ক্রিপ্ট এমন কোনো ফাংশন চেনে না।', 'bug_en' => 'The DOM function name is misspelled — JavaScript has no such function.',
+            'buggy' => "let title = document.getElementByID(\"main-title\");\ntitle.textContent = \"Hello\";",
+            'fixed' => "let title = document.getElementById(\"main-title\");\ntitle.textContent = \"Hello\";"],
+        ['subject' => 'js', 'difficulty' => 'Hard', 'title_bn' => 'বন্ধ বন্ধনী নেই', 'title_en' => 'Missing Parenthesis',
+            'bug_bn' => 'একটি বন্ধনী খোলা হয়েছে কিন্তু বন্ধ করা হয়নি।', 'bug_en' => 'A parenthesis was opened but never closed.',
+            'buggy' => "console.log(\"" . $text . "\";", 'fixed' => "console.log(\"" . $text . "\");"],
+        ['subject' => 'js', 'difficulty' => 'Hard', 'title_bn' => 'অ্যারে ইনডেক্স ভুল', 'title_en' => 'Array Index Error',
+            'bug_bn' => 'অ্যারের শেষ উপাদান নিতে arr.length ব্যবহার করা হয়েছে — কিন্তু ইনডেক্স ০ থেকে শুরু হয়।', 'bug_en' => 'arr.length was used to get the last item — but indexes start at 0.',
+            'buggy' => "let fruits = [\"a\", \"b\", \"c\"];\nconsole.log(fruits[fruits.length]);",
+            'fixed' => "let fruits = [\"a\", \"b\", \"c\"];\nconsole.log(fruits[fruits.length - 1]);"],
+    ];
+    $tpl = $templates[array_rand($templates)];
+    return [
+        'id' => 'gen-php-' . bin2hex(random_bytes(6)),
+        'subject' => $tpl['subject'],
+        'difficulty' => $tpl['difficulty'],
+        'generated' => true,
+        'title_bn' => $tpl['title_bn'],
+        'title_en' => $tpl['title_en'],
+        'bug_bn' => $tpl['bug_bn'],
+        'bug_en' => $tpl['bug_en'],
+        'explanation_bn' => $tpl['bug_bn'],
+        'explanation_en' => $tpl['bug_en'],
+        'buggyCode' => $tpl['buggy'],
+        'fixedCode' => $tpl['fixed'],
+        'timeLimit' => 120,
+    ];
+}
+
+// v2.5 — AI Quiz Generator (server-side mirror of the JS template bank).
+// Every template knows its own correct answer; options are shuffled so
+// repeated calls give different quizzes.
+function quizQPhp(string $subject, string $difficulty, string $q_bn, string $q_en, string $correct, array $wrongs, string $e_bn, string $e_en): ?array
+{
+    $opts = array_values(array_unique(array_merge([$correct], $wrongs)));
+    if (count($opts) < 4) {
+        return null;
+    }
+    shuffle($opts);
+    $answer = array_search($correct, $opts, true);
+    return [
+        'id' => '', 'subject' => $subject, 'difficulty' => $difficulty,
+        'q_bn' => $q_bn, 'q_en' => $q_en, 'options' => $opts,
+        'answer' => $answer === false ? 0 : (int) $answer,
+        'explain_bn' => $e_bn, 'explain_en' => $e_en,
+    ];
+}
+
+function quizGenerateQuestions(string $subject): array
+{
+    $names = ['score', 'total', 'price', 'count', 'age', 'marks'];
+    $pick = static function (array $a) { return $a[array_rand($a)]; };
+    $num = static function (int $a, int $b) { return random_int($a, $b); };
+    $name = $pick($names);
+    $a = $num(2, 9);
+    $b = $num(2, 9);
+    $n = $num(3, 6);
+    $field = $pick([['ইমেইল', 'email'], ['পাসওয়ার্ড', 'password'], ['সংখ্যা', 'number']]);
+    $allTypes = ['email', 'password', 'number', 'text'];
+    $typeWrongs = array_values(array_filter($allTypes, static function ($t) use ($field) { return $t !== $field[1]; }));
+    $tt = $pick([['"hello"', 'string'], ['42', 'number'], ['true', 'boolean']]);
+    $typeOthers = array_values(array_filter(['string', 'number', 'boolean', 'object'], static function ($t) use ($tt) { return $t !== $tt[1]; }));
+    $templates = [
+        // HTML
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'HTML-এর পূর্ণরূপ কী?', 'What does HTML stand for?', 'HyperText Markup Language', ['HighText Machine Language', 'Hyperlink Text Mode Language', 'Home Tool Markup Language'], 'HTML মানে HyperText Markup Language।', 'HTML stands for HyperText Markup Language.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'সবচেয়ে বড় হেডিং কোনটি?', 'Which is the largest heading?', '<h1>', ['<h6>', '<h3>', '<head>'], 'h1 সবচেয়ে বড় হেডিং।', 'h1 is the largest heading.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'ছবি যোগ করতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag adds an image?', '<img>', ['<image>', '<pic>', '<src>'], 'img ট্যাগে src দিয়ে ছবি যোগ করা হয়।', 'The img tag adds an image with src.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'লিংক তৈরি করতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag creates a link?', '<a>', ['<link>', '<href>', '<url>'], '<a> ট্যাগে href দিয়ে লিংক তৈরি হয়।', 'The <a> tag creates a link with href.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'HTML ডকুমেন্টের প্রথম লাইন কোনটি?', 'What is the first line of an HTML document?', '<!DOCTYPE html>', ['<html>', '<head>', '<body>'], 'প্রতিটি HTML পেজ <!DOCTYPE html> দিয়ে শুরু হয়।', 'Every HTML page starts with <!DOCTYPE html>.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () use ($field, $typeWrongs) { return quizQPhp('html', 'Intermediate', $field[0] . ' নিতে input-এর type কী হবে?', 'Which input type collects ' . $field[1] . '?', $field[1], $typeWrongs, 'সঠিক type দিলে ব্রাউজার ঠিকভাবে যাচাই করে।', 'The right type lets the browser validate the input.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'HTML কমেন্ট কীভাবে লেখা হয়?', 'How do you write an HTML comment?', '<!-- comment -->', ['// comment', '/* comment */', '# comment'], 'HTML কমেন্ট <!-- --> দিয়ে লেখা হয়।', 'HTML comments use <!-- -->.'); }],
+        ['subject' => 'html', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('html', 'Advanced', 'লিংক নতুন ট্যাবে খুলতে কী লিখতে হয়?', 'How do you open a link in a new tab?', 'target="_blank"', ['target="_new"', 'target="_self"', 'open="new"'], 'target="_blank" দিলে লিংক নতুন ট্যাবে খোলে।', 'target="_blank" opens the link in a new tab.'); }],
+        // CSS
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'লেখার রং বদলাতে কোন প্রপার্টি ব্যবহৃত হয়?', 'Which property changes text colour?', 'color', ['text-color', 'font-color', 'colour'], 'color প্রপার্টি লেখার রং বদলায়।', 'The color property changes text colour.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'ক্লাস সিলেক্ট করতে কী লেখা হয়?', 'How do you select a class?', '.card', ['#card', 'card', '*card'], 'ক্লাসের আগে . আর আইডির আগে # লেখা হয়।', 'Classes use . and ids use #.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'কোনা গোল করতে কোন প্রপার্টি ব্যবহৃত হয়?', 'Which property rounds corners?', 'border-radius', ['corner-round', 'border-round', 'radius'], 'border-radius দিয়ে কোণা গোল করা যায়।', 'border-radius rounds corners.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'কনটেইনারকে ফ্লেক্স বানাতে কী লিখতে হয়?', 'How do you make a container a flex container?', 'display: flex', ['display: block', 'display: grid', 'display: inline'], 'display: flex দিলে কনটেইনার ফ্লেক্স হয়।', 'display: flex makes a flex container.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'ফ্লেক্স আইটেম মাঝখানে আনতে কী লিখতে হয়?', 'How do you centre flex items?', 'justify-content: center', ['align-items: center', 'flex-center: yes', 'content: center'], 'justify-content: center দিয়ে আইটেম মাঝখানে আসে।', 'justify-content: center centres items.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'মাউস রাখলে স্টাইল বদলাতে কোন সিলেক্টর ব্যবহৃত হয়?', 'Which selector styles an element when the mouse is over it?', ':hover', ['::hover', '#hover', '.hover'], ':hover দিয়ে মাউস রাখলে স্টাইল বদলায়।', ':hover styles an element when the mouse is over it.'); }],
+        ['subject' => 'css', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('css', 'Advanced', 'width-এ padding ও border ধরতে কী লিখতে হয়?', 'What makes width include padding and border?', 'box-sizing: border-box', ['box-sizing: content-box', 'box: border', 'sizing: border'], 'box-sizing: border-box দিলে width-এ padding ও border ধরা হয়।', 'box-sizing: border-box includes padding and border in the width.'); }],
+        ['subject' => 'css', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('css', 'Advanced', 'কোন এলিমেন্ট উপরে থাকবে তা কী দিয়ে ঠিক হয়?', 'What controls which element is on top?', 'z-index', ['order', 'layer', 'top-index'], 'z-index বেশি হলে এলিমেন্ট উপরে থাকে।', 'A higher z-index puts an element on top.'); }],
+        // JavaScript
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('js', 'Basic', 'কোনটি দিয়ে বদলানো যায় না এমন ভেরিয়েবল বানানো হয়?', 'Which declares a variable that cannot be reassigned?', 'const', ['let', 'var', 'static'], 'const দিয়ে বানানো ভেরিয়েবল আবার বসানো যায় না।', 'A const variable cannot be reassigned.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('js', 'Basic', 'মান ও টাইপ দুটোই মেলাতে কোনটি ব্যবহার করবে?', 'Which compares both value and type?', '===', ['==', '=', '!='], '=== মান ও টাইপ দুটোই মেলায়; == শুধু মান মেলায়।', '=== compares value and type; == compares value only.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () use ($name) { return quizQPhp('js', 'Basic', 'let ' . $name . ' = ["a", "b", "c"]; ' . $name . '[1] কী দেবে?', 'let ' . $name . ' = ["a", "b", "c"]; what does ' . $name . '[1] give?', '"b"', ['"a"', '"c"', 'undefined'], 'অ্যারের ইনডেক্স ০ থেকে শুরু হয়, তাই [1] দ্বিতীয় উপাদান।', 'Array indexes start at 0, so [1] is the second item.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () use ($a, $b) { return quizQPhp('js', 'Basic', 'add(' . $a . ', ' . $b . ') কত দেবে? function add(x, y) { return x + y; }', 'What does add(' . $a . ', ' . $b . ') return? function add(x, y) { return x + y; }', (string) ($a + $b), [(string) ($a + $b + 1), (string) ($a * $b), (string) ($a - $b)], 'add ফাংশন দুটি সংখ্যা যোগ করে ফেরত দেয়।', 'The add function returns the sum of the two numbers.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () use ($tt, $typeOthers) { return quizQPhp('js', 'Basic', 'typeof ' . $tt[0] . ' কী?', 'What is typeof ' . $tt[0] . '?', $tt[1], array_slice($typeOthers, 0, 3), 'typeof দিয়ে মানের ধরন জানা যায়।', 'typeof tells you the type of a value.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('js', 'Intermediate', 'আইডি দিয়ে এলিমেন্ট ধরতে কী ব্যবহার করবে?', 'How do you select an element by its id?', 'document.getElementById("title")', ['document.getElement("title")', 'document.queryId("title")', 'document.getById("title")'], 'getElementById দিয়ে আইডি দিয়ে এলিমেন্ট ধরা যায়।', 'getElementById selects an element by its id.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () use ($n) { return quizQPhp('js', 'Intermediate', 'for (let i = 0; i < ' . $n . '; i++) লুপটি কতবার চলবে?', 'How many times does for (let i = 0; i < ' . $n . '; i++) run?', (string) $n, [(string) ($n + 1), (string) ($n - 1), $n . ' + 1'], 'i = 0 থেকে i < ' . $n . ' পর্যন্ত মোট ' . $n . ' বার চলে।', 'From i = 0 while i < ' . $n . ', the loop runs ' . $n . ' times.'); }],
+        ['subject' => 'js', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('js', 'Advanced', 'age >= 18 ? "Adult" : "Minor" — age = 20 হলে কী দেবে?', 'age >= 18 ? "Adult" : "Minor" — what does it give when age is 20?', '"Adult"', ['"Minor"', 'true', '18'], 'শর্ত সত্য হলে ?-এর পরের মান, মিথ্যা হলে :-এর পরের মান পাওয়া যায়।', 'The ternary gives the value after ? when true, after : when false.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'অনুচ্ছেদ লিখতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag marks a paragraph?', '<p>', ['<para>', '<pg>', '<text>'], '<p> দিয়ে অনুচ্ছেদ লেখা হয়।', '<p> marks a paragraph.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'বুলেট তালিকা তৈরি করতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag makes a bulleted list?', '<ul>', ['<ol>', '<li>', '<list>'], '<ul> দিয়ে বুলেট তালিকা হয়।', '<ul> makes a bulleted list.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'লাইন ভাঙতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag breaks a line?', '<br>', ['<break>', '<lb>', '<hr>'], '<br> দিয়ে লাইন ভাঙা হয়।', '<br> breaks a line.'); }],
+        ['subject' => 'html', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('html', 'Basic', 'বড় লেখা লিখতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag is used for multi-line text input?', '<textarea>', ['<input>', '<text>', '<p>'], '<textarea> দিয়ে অনেক লাইনের লেখা লেখা যায়।', '<textarea> is used for multi-line text input.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'ব্যবহারকারীর তথ্য নিতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag collects user input?', '<form>', ['<input>', '<submit>', '<table>'], '<form> দিয়ে ব্যবহারকারীর তথ্য নেওয়া হয়।', '<form> collects user input.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'টেবিল তৈরি করতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag creates a table?', '<table>', ['<tab>', '<grid>', '<tr>'], '<table> দিয়ে টেবিল তৈরি হয়।', '<table> creates a table.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'নম্বর তালিকা তৈরি করতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag makes a numbered list?', '<ol>', ['<ul>', '<li>', '<order>'], '<ol> দিয়ে নম্বর তালিকা হয়।', '<ol> makes a numbered list.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'লিংকের ঠিকানা কোন অ্যাট্রিবিউটে থাকে?', 'Which attribute holds a link address?', 'href', ['src', 'alt', 'link'], '<a href="..."> দিয়ে লিংক তৈরি হয়।', '<a href="..."> creates a link.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'কোনটি ব্লক-লেভেল এলিমেন্ট?', 'Which is a block-level element?', '<div>', ['<span>', '<b>', '<a>'], '<div> ব্লক-লেভেল, <span> ইনলাইন।', '<div> is block-level; <span> is inline.'); }],
+        ['subject' => 'html', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('html', 'Intermediate', 'তালিকার প্রতিটি আইটেম কোন ট্যাগে থাকে?', 'Which tag holds each item of a list?', '<li>', ['<item>', '<ul>', '<ol>'], '<li> দিয়ে তালিকার প্রতিটি আইটেম লেখা হয়।', '<li> holds each item of a list.'); }],
+        ['subject' => 'html', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('html', 'Advanced', 'ড্রপডাউন তালিকা তৈরি করতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag makes a dropdown list?', '<select>', ['<dropdown>', '<option>', '<choice>'], '<select> দিয়ে ড্রপডাউন তালিকা হয়।', '<select> makes a dropdown list.'); }],
+        ['subject' => 'html', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('html', 'Advanced', '<head>-এর ভেতরে কী থাকে?', 'What goes inside <head>?', 'title, meta and link', ['Only headings', 'Only images', 'Only paragraphs'], '<head>-এ title, meta, link থাকে।', '<head> holds title, meta and link.'); }],
+        ['subject' => 'html', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('html', 'Advanced', 'ভিডিও চালাতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag plays a video?', '<video>', ['<movie>', '<media>', '<play>'], '<video> দিয়ে ভিডিও চালানো যায়।', '<video> plays a video.'); }],
+        ['subject' => 'html', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('html', 'Advanced', 'অডিও চালাতে কোন ট্যাগ ব্যবহৃত হয়?', 'Which tag plays audio?', '<audio>', ['<sound>', '<music>', '<media>'], '<audio> দিয়ে অডিও চালানো যায়।', '<audio> plays audio.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'পেছনের রং দিতে কোন প্রপার্টি ব্যবহৃত হয়?', 'Which property sets the background colour?', 'background-color', ['bg-color', 'background', 'color'], 'background-color দিয়ে পেছনের রং দেওয়া হয়।', 'background-color sets the background colour.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'লেখার আকার বদলাতে কোন প্রপার্টি ব্যবহৃত হয়?', 'Which property changes text size?', 'font-size', ['text-size', 'font', 'size'], 'font-size দিয়ে লেখার আকার বদলায়।', 'font-size changes text size.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'লেখা মাঝখানে আনতে কী লিখতে হয়?', 'How do you centre text?', 'text-align: center', ['align: center', 'text-center: yes', 'center: text'], 'text-align: center দিয়ে লেখা মাঝখানে আসে।', 'text-align: center centres text.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'লেখা মোটা করতে font-weight কত লিখতে হয়?', 'Which font-weight makes text bold?', 'bold', ['100', 'normal', 'italic'], 'font-weight: bold (700) দিয়ে লেখা মোটা হয়।', 'font-weight: bold (700) makes text bold.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'কোন ফন্ট ব্যবহার হবে তা কী দিয়ে ঠিক করা হয়?', 'Which property sets the font?', 'font-family', ['font-name', 'text-font', 'font-style'], 'font-family দিয়ে ফন্ট ঠিক করা হয়।', 'font-family sets the font.'); }],
+        ['subject' => 'css', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('css', 'Basic', 'এলিমেন্টের বাইরের ফাঁকা জায়গা কোন প্রপার্টি?', 'Which property is the outside space of an element?', 'margin', ['padding', 'border', 'gap'], 'margin বাইরের ফাঁকা জায়গা।', 'margin is the outside space.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'ফ্লেক্স আইটেম উপর-নিচে সাজাতে কী লিখতে হয়?', 'How do you stack flex items vertically?', 'flex-direction: column', ['flex-direction: row', 'flex: column', 'direction: column'], 'flex-direction: column দিলে আইটেম উপর-নিচে সাজে।', 'flex-direction: column stacks items vertically.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'এলিমেন্ট পুরোপুরি লুকাতে কী লিখবে?', 'Which hides an element completely (taking no space)?', 'display: none', ['visibility: hidden', 'opacity: 0', 'hidden: true'], 'display: none জায়গাসহ লুকায়।', 'display: none removes it entirely.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'গ্রিডের কলাম ঠিক করতে কোন প্রপার্টি ব্যবহৃত হয়?', 'Which property sets the grid columns?', 'grid-template-columns', ['grid-columns', 'grid-rows', 'grid-template'], 'grid-template-columns দিয়ে গ্রিডের কলাম ঠিক করা হয়।', 'grid-template-columns sets the grid columns.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'লিংকের নিচের দাগ সরাতে কী লিখবে?', 'How do you remove a link underline?', 'text-decoration: none', ['text-underline: none', 'decoration: none', 'underline: off'], 'a { text-decoration: none; } দিলে লিংকের দাগ সরে যায়।', 'a { text-decoration: none; } removes the underline.'); }],
+        ['subject' => 'css', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('css', 'Intermediate', 'ব্লক এলিমেন্ট মাঝখানে আনতে কী লিখতে হয়?', 'How do you centre a block element?', 'margin: 0 auto', ['margin: auto 0', 'align: center', 'text-align: center'], 'margin: 0 auto দিলে ব্লক এলিমেন্ট মাঝখানে আসে।', 'margin: 0 auto centres a block element.'); }],
+        ['subject' => 'css', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('css', 'Advanced', 'position: absolute মানে কী?', 'What does position: absolute mean?', 'Positioned relative to the nearest positioned ancestor', ['Always at the top of the screen', 'In the normal flow', 'Only in the centre'], 'absolute এলিমেন্ট নিকটতম positioned ancestor-এর সাপেক্ষে বসে।', 'An absolute element is positioned relative to its nearest positioned ancestor.'); }],
+        ['subject' => 'css', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('css', 'Advanced', 'ফ্লেক্স/গ্রিড আইটেমের মাঝের ফাঁকা জায়গা কোন প্রপার্টি?', 'Which property sets the space between flex/grid items?', 'gap', ['margin', 'spacing', 'padding'], 'gap দিয়ে আইটেমের মাঝের দূরত্ব ঠিক করা হয়।', 'gap sets the space between items.'); }],
+        ['subject' => 'css', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('css', 'Advanced', 'মাউস হাতের মতো দেখাতে কী লিখতে হয়?', 'How do you show a hand cursor?', 'cursor: pointer', ['cursor: hand', 'pointer: yes', 'mouse: pointer'], 'cursor: pointer দিলে মাউস হাতের মতো দেখায়।', 'cursor: pointer shows a hand cursor.'); }],
+        ['subject' => 'css', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('css', 'Advanced', 'এলিমেন্ট অর্ধেক স্বচ্ছ করতে opacity কত?', 'Which opacity makes an element half transparent?', '0.5', ['0', '1', '50'], 'opacity 0 মানে অদৃশ্য, 1 মানে সম্পূর্ণ অস্বচ্ছ।', 'opacity 0 is invisible, 1 is fully opaque.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('js', 'Basic', 'console.log(2 + 3) কী ছাপাবে?', 'What does console.log(2 + 3) print?', '5', ['23', '6', '2 + 3'], '2 + 3 = 5 ছাপা হবে।', '2 + 3 prints 5.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('js', 'Basic', 'arr.push("Mango") কী করে?', 'What does arr.push("Mango") do?', 'Adds "Mango" to the end of the array', ['Adds it to the start', 'Removes the last item', 'Empties the array'], 'push() অ্যারের শেষে নতুন উপাদান যোগ করে।', 'push() adds an item to the end of an array.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('js', 'Basic', 'function কী?', 'What is a function?', 'A reusable block of code', ['A kind of variable', 'An HTML tag', 'A CSS property'], 'function দিয়ে কোডের ব্লক বানিয়ে বারবার ডাকা যায়।', 'A function is a reusable block of code.'); }],
+        ['subject' => 'js', 'difficulty' => 'Basic', 'make' => static function () { return quizQPhp('js', 'Basic', 'let fruits = ["a", "b", "c"]; fruits.length কত?', 'let fruits = ["a", "b", "c"]; what is fruits.length?', '3', ['2', '4', '0'], 'length দিয়ে অ্যারের উপাদান সংখ্যা জানা যায়।', 'length gives the number of items in the array.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('js', 'Intermediate', 'বাটনে ক্লিক ধরতে কী ব্যবহার করবে?', 'How do you react to a button click?', 'btn.addEventListener("click", ...)', ['btn.onClick = "click"', 'btn.listen("click")', 'btn.click = true'], 'addEventListener দিয়ে ক্লিকের মতো ইভেন্ট ধরা যায়।', 'addEventListener catches events such as a click.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('js', 'Intermediate', 'let arr = [10, 20, 30]; শেষ উপাদান নিতে কী লিখবে?', 'let arr = [10, 20, 30]; how do you get the last item?', 'arr[arr.length - 1]', ['arr[arr.length]', 'arr[3]', 'arr.last()'], 'শেষ ইনডেক্স length - 1 হয়।', 'The last index is length - 1.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('js', 'Intermediate', '"Hi" + " Sara" কী দেবে?', 'What does "Hi" + " Sara" give?', '"Hi Sara"', ['"HiSara"', '"Hi"', '" Sara"'], 'স্ট্রিং + দিলে জোড়া লাগে।', '+ joins strings together.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('js', 'Intermediate', 'let user = {name: "Sara"}; user.name কী দেবে?', 'let user = {name: "Sara"}; what does user.name give?', '"Sara"', ['"user"', 'undefined', '"name"'], 'ডট দিয়ে অবজেক্টের প্রপার্টি ধরা যায়।', 'Dot notation reads an object\'s property.'); }],
+        ['subject' => 'js', 'difficulty' => 'Intermediate', 'make' => static function () { return quizQPhp('js', 'Intermediate', 'arr.map() কী করে?', 'What does arr.map() do?', 'Creates a new array by changing every item', ['Removes items from the array', 'Sorts the array', 'Gives the array length'], 'map() প্রতিটি উপাদানে ফাংশন চালিয়ে নতুন অ্যারে দেয়।', 'map() runs a function on every item and returns a new array.'); }],
+        ['subject' => 'js', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('js', 'Advanced', 'Math.floor(4.7) কত?', 'What is Math.floor(4.7)?', '4', ['5', '4.7', '0'], 'Math.floor দশমিকের পরের অংশ ফেলে দেয়।', 'Math.floor drops the decimal part.'); }],
+        ['subject' => 'js', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('js', 'Advanced', 'setTimeout(fn, 1000) কখন fn চালাবে?', 'When does setTimeout(fn, 1000) run fn?', 'After 1 second', ['Immediately', 'After 1 minute', 'Never'], 'setTimeout নির্দিষ্ট মিলিসেকেন্ড পরে ফাংশন চালায়।', 'setTimeout runs a function after the given milliseconds.'); }],
+        ['subject' => 'js', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('js', 'Advanced', 'নাম ভেরিয়েবল দিয়ে `Hello ${name}` কী করে?', 'What does `Hello ${name}` do?', 'Inserts the value of name into the sentence', ['Calls a function named name', 'Prints ${} as it is', 'Deletes the name'], 'ব্যাকটিক স্ট্রিংয়ে ${} দিয়ে ভেরিয়েবলের মান বসানো যায়।', 'In a backtick string, ${} inserts a variable value.'); }],
+        ['subject' => 'js', 'difficulty' => 'Advanced', 'make' => static function () { return quizQPhp('js', 'Advanced', 'while লুপ কখন থামে?', 'When does a while loop stop?', 'When its condition becomes false', ['After the first run', 'Never', 'After 5 runs'], 'while লুপ শর্ত সত্য থাকা পর্যন্ত চলে।', 'A while loop runs while its condition is true.'); }],
+
+    ];
+    $pool = array_values(array_filter($templates, static function ($t) use ($subject) { return $subject === 'All' || $t['subject'] === $subject; }));
+    shuffle($pool);
+    $byDiff = ['Basic' => [], 'Intermediate' => [], 'Advanced' => []];
+    foreach ($pool as $t) {
+        $byDiff[$t['difficulty']][] = $t;
+    }
+    $plan = array_merge(array_fill(0, 8, 'Basic'), array_fill(0, 7, 'Intermediate'), array_fill(0, 5, 'Advanced'));
+    $picked = [];
+    $used = [];
+    foreach ($plan as $d) {
+        shuffle($byDiff[$d]);
+        foreach ($byDiff[$d] as $t) {
+            $q = $t['make']();
+            if ($q === null || in_array($q['q_en'], $used, true)) {
+                continue;
+            }
+            $used[] = $q['q_en'];
+            $picked[] = $q;
+            break;
+        }
+    }
+    // v2.6: fill up to 20 — repeat passes so randomized templates can
+    // produce fresh variants until the set is full (guarded against loops).
+    for ($guard = 0; count($picked) < 20 && $guard < 300; $guard++) {
+        shuffle($pool);
+        foreach ($pool as $t) {
+            if (count($picked) >= 20) {
+                break;
+            }
+            $q = $t['make']();
+            if ($q === null || in_array($q['q_en'], $used, true)) {
+                continue;
+            }
+            $used[] = $q['q_en'];
+            $picked[] = $q;
+        }
+    }
+    $picked = array_slice($picked, 0, 20);
+    foreach ($picked as $i => &$q) {
+        $q['id'] = 'gen-quiz-php-' . bin2hex(random_bytes(4)) . '-' . $i;
+    }
+    unset($q);
+    return $picked;
+}
+
+switch ($route) {
+    case '':
+    case 'health':
+        jsonResponse(['ok' => true, 'service' => 'Codeplay API', 'routes' => ['auth/register', 'auth/login', 'auth/logout', 'auth/forgot', 'auth/reset', 'profile', 'lessons', 'progress', 'progress/reset', 'game', 'quiz', 'points', 'leaderboard', 'tutor', 'tutor/hint', 'debug/generate', 'quiz/generate', 'certificate', 'notifications', 'settings']]);
+        break;
+
+    case 'auth/register':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        $name = trim((string) input($body, 'name', ''));
+        $email = trim((string) input($body, 'email', ''));
+        $password = (string) input($body, 'password', '');
+        if ($name === '' || $email === '' || $password === '') {
+            jsonResponse(['ok' => false, 'error' => 'name, email and password are required'], 400);
+        }
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            jsonResponse(['ok' => false, 'error' => 'Invalid email'], 400);
+        }
+        if (strlen($password) < 6) {
+            jsonResponse(['ok' => false, 'error' => 'Password must be at least 6 characters'], 400);
+        }
+        $stmt = $pdo->prepare('SELECT id FROM users WHERE email = :email LIMIT 1');
+        $stmt->execute([':email' => $email]);
+        if ($stmt->fetch() !== false) {
+            jsonResponse(['ok' => false, 'error' => 'Email already registered'], 409);
+        }
+        $token = newToken();
+        $stmt = $pdo->prepare('INSERT INTO users (name, email, password_hash, avatar, token) VALUES (:name, :email, :hash, :avatar, :token)');
+        $stmt->execute([':name' => $name, ':email' => $email, ':hash' => password_hash($password, PASSWORD_DEFAULT), ':avatar' => '🧑‍💻', ':token' => $token]);
+        $id = (int) $pdo->lastInsertId();
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE id = :id');
+        $stmt->execute([':id' => $id]);
+        $newUser = $stmt->fetch();
+        addNotification($pdo, $id, 'Welcome to Codeplay!', 'Welcome! Start with your first HTML lesson and earn your first badge.');
+        jsonResponse(['ok' => true, 'token' => $token, 'user' => publicUser($newUser)], 201);
+        break;
+
+    case 'auth/login':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        $email = trim((string) input($body, 'email', ''));
+        $password = (string) input($body, 'password', '');
+        if ($email === '' || $password === '') {
+            jsonResponse(['ok' => false, 'error' => 'email and password are required'], 400);
+        }
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE email = :email LIMIT 1');
+        $stmt->execute([':email' => $email]);
+        $found = $stmt->fetch();
+        if ($found === false) {
+            jsonResponse(['ok' => false, 'error' => 'Email not registered'], 404);
+        }
+        if (!password_verify($password, $found['password_hash'])) {
+            jsonResponse(['ok' => false, 'error' => 'Invalid email or password'], 401);
+        }
+        $token = newToken();
+        $stmt = $pdo->prepare('UPDATE users SET token = :token WHERE id = :id');
+        $stmt->execute([':token' => $token, ':id' => $found['id']]);
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE id = :id');
+        $stmt->execute([':id' => $found['id']]);
+        $loggedIn = $stmt->fetch();
+        jsonResponse(['ok' => true, 'token' => $token, 'user' => publicUser($loggedIn)]);
+        break;
+
+    case 'auth/logout':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => true, 'message' => 'Already logged out']);
+        }
+        $stmt = $pdo->prepare('UPDATE users SET token = NULL WHERE id = :id');
+        $stmt->execute([':id' => $user['id']]);
+        jsonResponse(['ok' => true, 'message' => 'Logged out']);
+        break;
+
+    case 'auth/forgot':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        $email = trim((string) input($body, 'email', ''));
+        if ($email === '') {
+            jsonResponse(['ok' => false, 'error' => 'email is required'], 400);
+        }
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE email = :email LIMIT 1');
+        $stmt->execute([':email' => $email]);
+        $found = $stmt->fetch();
+        if ($found === false) {
+            // Do not reveal whether the email exists, but still return ok.
+            jsonResponse(['ok' => true, 'message' => 'If the email exists, a reset token was created']);
+        }
+        $resetToken = 'cp_reset_' . bin2hex(random_bytes(16));
+        $stmt = $pdo->prepare('UPDATE users SET reset_token = :rt WHERE id = :id');
+        $stmt->execute([':rt' => $resetToken, ':id' => $found['id']]);
+        jsonResponse(['ok' => true, 'message' => 'Reset token created (demo: no email is sent)', 'reset_token' => $resetToken]);
+        break;
+
+    case 'auth/reset':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        $resetToken = (string) input($body, 'token', input($body, 'reset_token', ''));
+        $newPassword = (string) input($body, 'new_password', input($body, 'password', ''));
+        if ($resetToken === '' || $newPassword === '') {
+            jsonResponse(['ok' => false, 'error' => 'token and new_password are required'], 400);
+        }
+        if (strlen($newPassword) < 6) {
+            jsonResponse(['ok' => false, 'error' => 'Password must be at least 6 characters'], 400);
+        }
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE reset_token = :rt LIMIT 1');
+        $stmt->execute([':rt' => $resetToken]);
+        $found = $stmt->fetch();
+        if ($found === false) {
+            jsonResponse(['ok' => false, 'error' => 'Invalid reset token'], 400);
+        }
+        $token = newToken();
+        $stmt = $pdo->prepare('UPDATE users SET password_hash = :hash, reset_token = NULL, token = :token WHERE id = :id');
+        $stmt->execute([':hash' => password_hash($newPassword, PASSWORD_DEFAULT), ':token' => $token, ':id' => $found['id']]);
+        jsonResponse(['ok' => true, 'message' => 'Password reset', 'token' => $token]);
+        break;
+
+    case 'profile':
+        if ($method === 'GET') {
+            if ($user === null) {
+                jsonResponse(['ok' => false, 'error' => 'Authentication required', 'guest' => true], 401);
+            }
+            jsonResponse(['ok' => true, 'user' => publicUser($user)]);
+        }
+        if ($method === 'POST') {
+            if ($user === null) {
+                jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+            }
+            $name = trim((string) input($body, 'name', $user['name']));
+            $avatar = input($body, 'avatar', $user['avatar']);
+            $lang = input($body, 'lang', $user['lang']);
+            $theme = input($body, 'theme', $user['theme']);
+            if (!in_array($lang, ['bn', 'en'], true)) {
+                $lang = $user['lang'];
+            }
+            if (!in_array($theme, ['light', 'dark'], true)) {
+                $theme = $user['theme'];
+            }
+            if (is_string($avatar) && strlen($avatar) > 2000000) {
+                jsonResponse(['ok' => false, 'error' => 'Avatar is too large'], 400);
+            }
+            $stmt = $pdo->prepare('UPDATE users SET name = :name, avatar = :avatar, lang = :lang, theme = :theme WHERE id = :id');
+            $stmt->execute([':name' => $name === '' ? $user['name'] : $name, ':avatar' => $avatar, ':lang' => $lang, ':theme' => $theme, ':id' => $user['id']]);
+            $stmt = $pdo->prepare('SELECT * FROM users WHERE id = :id');
+            $stmt->execute([':id' => $user['id']]);
+            jsonResponse(['ok' => true, 'user' => publicUser($stmt->fetch())]);
+        }
+        jsonResponse(['ok' => false, 'error' => 'Method not allowed'], 405);
+        break;
+
+    case 'lessons':
+        if ($method !== 'GET') {
+            jsonResponse(['ok' => false, 'error' => 'GET required'], 405);
+        }
+        $subject = (string) ($_GET['subject'] ?? '');
+        $lessonId = (string) ($_GET['lesson_id'] ?? '');
+        // Lesson content lives in public/assets/js/data.js (240 lessons: 80 per subject).
+        // This endpoint returns the caller's progress over those lessons.
+        if ($user === null) {
+            jsonResponse(['ok' => true, 'guest' => true, 'total_lessons' => 240, 'per_subject' => 80, 'completed' => [], 'completed_count' => 0, 'message' => 'Log in to track lesson progress']);
+        }
+        $sql = 'SELECT lesson_id, completed, code, updated_at FROM progress WHERE user_id = :uid';
+        $params = [':uid' => $user['id']];
+        if ($lessonId !== '') {
+            $sql .= ' AND lesson_id = :lesson_id';
+            $params[':lesson_id'] = $lessonId;
+        } elseif ($subject !== '') {
+            $sql .= " AND lesson_id LIKE :prefix";
+            $params[':prefix'] = $subject . '-%';
+        }
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+        $completed = [];
+        foreach ($rows as $r) {
+            if ((int) $r['completed'] === 1) {
+                $completed[] = $r['lesson_id'];
+            }
+        }
+        jsonResponse(['ok' => true, 'total_lessons' => 240, 'per_subject' => 80, 'progress' => $rows, 'completed' => $completed, 'completed_count' => count($completed)]);
+        break;
+
+    case 'progress':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        $lessonId = trim((string) input($body, 'lesson_id', ''));
+        $completed = (int) input($body, 'completed', 1);
+        $code = input($body, 'code', null);
+        if ($lessonId === '') {
+            jsonResponse(['ok' => false, 'error' => 'lesson_id is required'], 400);
+        }
+        $stmt = $pdo->prepare('SELECT completed FROM progress WHERE user_id = :uid AND lesson_id = :lid');
+        $stmt->execute([':uid' => $user['id'], ':lid' => $lessonId]);
+        $existing = $stmt->fetch();
+        $alreadyCompleted = $existing !== false && (int) $existing['completed'] === 1;
+        $stmt = $pdo->prepare("INSERT INTO progress (user_id, lesson_id, completed, code, updated_at) VALUES (:uid, :lid, :completed, :code, datetime('now')) ON CONFLICT(user_id, lesson_id) DO UPDATE SET completed = :completed, code = :code, updated_at = datetime('now')");
+        $stmt->execute([':uid' => $user['id'], ':lid' => $lessonId, ':completed' => $completed ? 1 : 0, ':code' => $code]);
+        $pointsAwarded = 0;
+        $updated = $user;
+        if ($completed && !$alreadyCompleted) {
+            $updated = awardPoints($pdo, $user, 10);
+            $pointsAwarded = 10;
+        }
+        jsonResponse(['ok' => true, 'lesson_id' => $lessonId, 'completed' => (bool) $completed, 'points_awarded' => $pointsAwarded, 'points' => (int) $updated['points'], 'level' => (int) $updated['level'], 'streak' => (int) $updated['streak']]);
+        break;
+
+    case 'progress/reset':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        // Full account reset. The Settings "Reset progress" button
+        // used to clear only the browser's localStorage, so the server's
+        // points and lesson rows came back on the next login. Clearing
+        // point_events is essential: otherwise re-doing today's daily task
+        // after a reset is swallowed by the INSERT OR IGNORE dedup and can
+        // never be earned again.
+        $pdo->prepare('UPDATE users SET points = 0, weekly_points = 0, level = 1, streak = 0, last_active = NULL WHERE id = :uid')->execute([':uid' => $user['id']]);
+        $pdo->prepare('DELETE FROM progress WHERE user_id = :uid')->execute([':uid' => $user['id']]);
+        $pdo->prepare('DELETE FROM point_events WHERE user_id = :uid')->execute([':uid' => $user['id']]);
+        $pdo->prepare('DELETE FROM hints WHERE user_id = :uid')->execute([':uid' => $user['id']]);
+        $pdo->prepare('DELETE FROM notifications WHERE user_id = :uid')->execute([':uid' => $user['id']]);
+        jsonResponse(['ok' => true, 'points' => 0, 'weekly_points' => 0]);
+        break;
+
+    case 'game':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        $levelId = trim((string) input($body, 'level', input($body, 'level_id', '')));
+        if ($levelId === '') {
+            jsonResponse(['ok' => false, 'error' => 'level is required'], 400);
+        }
+        // +30 once per level: a replayed level, a cleared browser or a
+        // duplicated POST must not award again. The client guards replays
+        // locally, but only the server can enforce "each once".
+        $stmt = $pdo->prepare('INSERT OR IGNORE INTO game_completions (user_id, level_id) VALUES (:uid, :lid)');
+        $stmt->execute([':uid' => $user['id'], ':lid' => $levelId]);
+        $firstTime = $stmt->rowCount() > 0;
+        $updated = $firstTime ? awardPoints($pdo, $user, 30) : $user;
+        jsonResponse(['ok' => true, 'level' => $levelId, 'points_awarded' => $firstTime ? 30 : 0, 'points' => (int) $updated['points'], 'level_number' => (int) $updated['level'], 'streak' => (int) $updated['streak']]);
+        break;
+
+    case 'quiz':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        $score = (int) input($body, 'score', 0);
+        $total = (int) input($body, 'total', 0);
+        $pass = input($body, 'pass', null);
+        if ($pass === null) {
+            $pass = $total > 0 ? ($score / $total) >= 0.6 : $score >= 6;
+        } else {
+            $pass = (bool) $pass;
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => true, 'guest' => true, 'score' => $score, 'total' => $total, 'pass' => $pass, 'points_awarded' => 0, 'message' => 'Log in to earn points for quizzes']);
+        }
+        $pointsAwarded = 0;
+        $updated = $user;
+        if ($pass) {
+            // One +20 per quiz attempt: the same attempt id re-POSTed
+            // (double submit, network retry) must not award twice. A new
+            // attempt (retake) gets a new id and still earns +20.
+            $attemptId = trim((string) input($body, 'attempt_id', ''));
+            $firstTime = true;
+            if ($attemptId !== '' && strlen($attemptId) <= 180) {
+                $stmt = $pdo->prepare('INSERT OR IGNORE INTO point_events (user_id, event_id, reason, points) VALUES (:uid, :event_id, :reason, :points)');
+                $stmt->execute([':uid' => $user['id'], ':event_id' => 'quiz:' . $attemptId, ':reason' => 'quiz', ':points' => 20]);
+                $firstTime = $stmt->rowCount() > 0;
+            }
+            if ($firstTime) {
+                $updated = awardPoints($pdo, $user, 20);
+                $pointsAwarded = 20;
+            }
+        }
+        jsonResponse(['ok' => true, 'score' => $score, 'total' => $total, 'pass' => $pass, 'points_awarded' => $pointsAwarded, 'points' => (int) $updated['points'], 'level' => (int) $updated['level']]);
+        break;
+
+    case 'points':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        $points = (int) input($body, 'points', 0);
+        $reason = (string) input($body, 'reason', '');
+        $eventId = trim((string) input($body, 'event_id', ''));
+        if ($points < 1 || $points > 100 || !in_array($reason, ['daily', 'debug'], true) || $eventId === '' || strlen($eventId) > 180) {
+            jsonResponse(['ok' => false, 'error' => 'Invalid point reward'], 400);
+        }
+        $stmt = $pdo->prepare('INSERT OR IGNORE INTO point_events (user_id, event_id, reason, points) VALUES (:uid, :event_id, :reason, :points)');
+        $stmt->execute([':uid' => $user['id'], ':event_id' => $eventId, ':reason' => $reason, ':points' => $points]);
+        $awarded = $stmt->rowCount() > 0;
+        $updated = $awarded ? awardPoints($pdo, $user, $points) : $user;
+        jsonResponse(['ok' => true, 'awarded' => $awarded, 'points_awarded' => $awarded ? $points : 0, 'points' => (int) $updated['points'], 'weekly_points' => (int) $updated['weekly_points'], 'level' => (int) $updated['level']]);
+        break;
+
+    case 'leaderboard':
+        if ($method !== 'GET') {
+            jsonResponse(['ok' => false, 'error' => 'GET required'], 405);
+        }
+        // v2.3: only real registered users from the users table — no seeded/fake names.
+        // v2.9.1: include the numeric user id so the frontend can show active users' IDs.
+        $stmt = $pdo->query('SELECT id, name, points, weekly_points, level, avatar FROM users ORDER BY points DESC, weekly_points DESC, id ASC LIMIT 20');
+        $dbUsers = $stmt->fetchAll();
+        $ranked = [];
+        foreach ($dbUsers as $i => $row) {
+            $ranked[] = ['rank' => $i + 1, 'id' => (int) $row['id'], 'name' => $row['name'], 'points' => (int) $row['points'], 'weekly_points' => (int) $row['weekly_points'], 'level' => (int) $row['level'], 'avatar' => $row['avatar'] ?? '🧑'];
+        }
+        jsonResponse(['ok' => true, 'leaderboard' => $ranked]);
+        break;
+
+    case 'tutor':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        $question = trim((string) input($body, 'question', ''));
+        if ($question === '') {
+            jsonResponse(['ok' => false, 'error' => 'question is required'], 400);
+        }
+        $answer = tutorAnswer($question, $tutorKB);
+        jsonResponse(['ok' => true, 'question' => $question, 'answer_bn' => $answer['answer_bn'], 'answer_en' => $answer['answer_en'], 'code' => $answer['code']]);
+        break;
+
+    case 'tutor/hint':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        $today = date('Y-m-d');
+        $stmt = $pdo->prepare('SELECT count FROM hints WHERE user_id = :uid AND day = :day');
+        $stmt->execute([':uid' => $user['id'], ':day' => $today]);
+        $row = $stmt->fetch();
+        $count = $row === false ? 0 : (int) $row['count'];
+        if ($count >= 5) {
+            jsonResponse(['ok' => false, 'error' => 'Daily hint limit reached (5 per day)', 'hints_used' => $count, 'hints_remaining' => 0], 429);
+        }
+        $hint = (string) input($body, 'hint', '');
+        if ($hint === '') {
+            $question = trim((string) input($body, 'question', ''));
+            $answer = tutorAnswer($question, $tutorKB);
+            $hint = $answer['answer_bn'];
+        }
+        $stmt = $pdo->prepare("INSERT INTO hints (user_id, day, count) VALUES (:uid, :day, 1) ON CONFLICT(user_id, day) DO UPDATE SET count = count + 1");
+        $stmt->execute([':uid' => $user['id'], ':day' => $today]);
+        jsonResponse(['ok' => true, 'hint' => $hint, 'hints_used' => $count + 1, 'hints_remaining' => 5 - ($count + 1)]);
+        break;
+
+    case 'quiz/generate':
+        $subject = (string) input($body, 'subject', $_GET['subject'] ?? 'All');
+        if (!in_array($subject, ['html', 'css', 'js', 'All'], true)) {
+            $subject = 'All';
+        }
+        jsonResponse(['ok' => true, 'subject' => $subject, 'questions' => quizGenerateQuestions($subject)]);
+        break;
+
+    case 'debug/generate':
+        if ($method !== 'GET') {
+            jsonResponse(['ok' => false, 'error' => 'GET required'], 405);
+        }
+        jsonResponse(['ok' => true, 'challenge' => debugGenerateChallenge()]);
+        break;
+
+    case 'certificate':
+        if ($method !== 'GET') {
+            jsonResponse(['ok' => false, 'error' => 'GET required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required', 'eligible' => false], 401);
+        }
+        $eligible = (int) $user['level'] >= 5;
+        if (!$eligible) {
+            jsonResponse(['ok' => true, 'eligible' => false, 'level' => (int) $user['level'], 'required_level' => 5, 'message' => 'Reach level 5 to earn your certificate']);
+        }
+        jsonResponse(['ok' => true, 'eligible' => true, 'name' => $user['name'], 'level' => (int) $user['level'], 'points' => (int) $user['points'], 'date' => date('Y-m-d'), 'certificate' => 'Codeplay Certificate of Completion']);
+        break;
+
+    case 'notifications':
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        if ($method === 'GET') {
+            $stmt = $pdo->prepare('SELECT id, title, body, is_read, created_at FROM notifications WHERE user_id = :uid ORDER BY created_at DESC, id DESC LIMIT 50');
+            $stmt->execute([':uid' => $user['id']]);
+            jsonResponse(['ok' => true, 'notifications' => $stmt->fetchAll()]);
+        }
+        if ($method === 'POST') {
+            $id = input($body, 'id', null);
+            $all = input($body, 'all', false);
+            if ($all) {
+                $stmt = $pdo->prepare('UPDATE notifications SET is_read = 1 WHERE user_id = :uid');
+                $stmt->execute([':uid' => $user['id']]);
+                jsonResponse(['ok' => true, 'message' => 'All notifications marked as read']);
+            }
+            if ($id === null) {
+                jsonResponse(['ok' => false, 'error' => 'id or all=true is required'], 400);
+            }
+            $stmt = $pdo->prepare('UPDATE notifications SET is_read = 1 WHERE id = :id AND user_id = :uid');
+            $stmt->execute([':id' => $id, ':uid' => $user['id']]);
+            jsonResponse(['ok' => true, 'message' => 'Notification marked as read']);
+        }
+        jsonResponse(['ok' => false, 'error' => 'Method not allowed'], 405);
+        break;
+
+    case 'settings':
+        if ($method !== 'POST') {
+            jsonResponse(['ok' => false, 'error' => 'POST required'], 405);
+        }
+        if ($user === null) {
+            jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+        }
+        $lang = input($body, 'lang', $user['lang']);
+        $theme = input($body, 'theme', $user['theme']);
+        if ($lang !== null && !in_array($lang, ['bn', 'en'], true)) {
+            jsonResponse(['ok' => false, 'error' => 'lang must be bn or en'], 400);
+        }
+        if ($theme !== null && !in_array($theme, ['light', 'dark'], true)) {
+            jsonResponse(['ok' => false, 'error' => 'theme must be light or dark'], 400);
+        }
+        $stmt = $pdo->prepare('UPDATE users SET lang = :lang, theme = :theme WHERE id = :id');
+        $stmt->execute([':lang' => $lang, ':theme' => $theme, ':id' => $user['id']]);
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE id = :id');
+        $stmt->execute([':id' => $user['id']]);
+        jsonResponse(['ok' => true, 'user' => publicUser($stmt->fetch())]);
+        break;
+
+    default:
+        jsonResponse(['ok' => false, 'error' => 'Unknown route: ' . $route], 404);
+        break;
+}

@@ -1,0 +1,271 @@
+<?php
+// Codeplay API configuration: SQLite, PDO, JSON helpers, token auth, CORS.
+// ---------------------------------------------------------------------------
+// Codeplay — config.php (v1.2.9): API bootstrap. Loaded by api/index.php.
+//   - CORS + JSON headers; OPTIONS preflights end with 204.
+//   - SQLite via PDO (database/codeplay.sqlite, auto-created with the
+//     tables below on first run); PRAGMA foreign_keys = ON.
+//   - Tables: users, progress, notifications, hints (see
+//     DEVELOPER_GUIDE.md §4 for columns). Adds the users.token column
+//     to older installs if missing.
+//   - Helpers: jsonResponse(), getJsonBody(), input(), newToken(),
+//     publicUser() (strips password_hash/reset_token/token),
+//     getAuthUser()/requireAuth() (Bearer token or ?token=),
+//     addNotification(), awardPoints() (points + weekly_points,
+//     level = floor(points/100)+1, daily streak, level-up notice).
+////   - Never outputs HTML and never trusts localStorage — the server is
+//     the only authority for points of logged-in users.
+// ---------------------------------------------------------------------------
+declare(strict_types=1);
+
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
+header('Content-Type: application/json; charset=utf-8');
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+$dbPath = __DIR__ . '/../../database/codeplay.sqlite';
+$dbDir = dirname($dbPath);
+if (!is_dir($dbDir)) {
+    mkdir($dbDir, 0777, true);
+}
+
+try {
+    $pdo = new PDO('sqlite:' . $dbPath);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    $pdo->exec('PRAGMA foreign_keys = ON');
+} catch (PDOException $e) {
+    http_response_code(500);
+    echo json_encode(['ok' => false, 'error' => 'Database connection failed']);
+    exit;
+}
+
+$pdo->exec("CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    avatar TEXT,
+    points INTEGER NOT NULL DEFAULT 0,
+    weekly_points INTEGER NOT NULL DEFAULT 0,
+    streak INTEGER NOT NULL DEFAULT 0,
+    last_active DATE,
+    level INTEGER NOT NULL DEFAULT 1,
+    lang TEXT NOT NULL DEFAULT 'bn',
+    theme TEXT NOT NULL DEFAULT 'light',
+    reset_token TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+)");
+
+$pdo->exec("CREATE TABLE IF NOT EXISTS progress (
+    user_id INTEGER NOT NULL,
+    lesson_id TEXT NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0,
+    code TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, lesson_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)");
+
+$pdo->exec("CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)");
+
+$pdo->exec("CREATE TABLE IF NOT EXISTS hints (
+    user_id INTEGER NOT NULL,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, day),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)");
+
+// One +30 reward per game level per user: the client guards replays
+// locally, but a cleared browser or a duplicated POST must not re-award.
+$pdo->exec("CREATE TABLE IF NOT EXISTS game_completions (
+    user_id INTEGER NOT NULL,
+    level_id TEXT NOT NULL,
+    completed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, level_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)");
+
+// Idempotency ledger for client-awarded daily/debug points. This prevents
+// duplicate rewards if a request is retried after a network timeout.
+$pdo->exec("CREATE TABLE IF NOT EXISTS point_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    event_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    points INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, event_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+)");
+
+// Token column: older installs may lack it; add it if missing.
+$cols = $pdo->query("PRAGMA table_info(users)")->fetchAll();
+$hasToken = false;
+foreach ($cols as $c) {
+    if ($c['name'] === 'token') {
+        $hasToken = true;
+    }
+}
+if (!$hasToken) {
+    $pdo->exec('ALTER TABLE users ADD COLUMN token TEXT');
+}
+
+// Weekly-points week marker: the week starts on Saturday (Bangladesh
+// week, matching the dashboard's Sat..Fri bars). Older installs lack the
+// column; add it if missing and backfill existing rows with the current
+// week start so nobody's accumulated weekly total is wiped by the upgrade.
+$hasWeeklySince = false;
+foreach ($cols as $c) {
+    if ($c['name'] === 'weekly_since') {
+        $hasWeeklySince = true;
+    }
+}
+if (!$hasWeeklySince) {
+    $pdo->exec('ALTER TABLE users ADD COLUMN weekly_since TEXT');
+}
+
+function weekStartDate(): string
+{
+    // The week starts on Saturday (Bangladesh week, matching the
+    // dashboard's Sat..Fri bars): Sat -> 0 days back, Sun -> 1, ... Fri -> 6.
+    return date('Y-m-d', strtotime('-' . (((int) date('w') + 1) % 7) . ' days'));
+}
+$pdo->prepare('UPDATE users SET weekly_since = :ws WHERE weekly_since IS NULL')->execute([':ws' => weekStartDate()]);
+
+function jsonResponse(array $data, int $status = 200): void
+{
+    http_response_code($status);
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function getJsonBody(): array
+{
+    $raw = file_get_contents('php://input');
+    if ($raw === false || $raw === '') {
+        return [];
+    }
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    return $decoded;
+}
+
+function input(array $body, string $key, $default = null)
+{
+    if (array_key_exists($key, $body)) {
+        return $body[$key];
+    }
+    if (isset($_POST[$key])) {
+        return $_POST[$key];
+    }
+    if (isset($_GET[$key])) {
+        return $_GET[$key];
+    }
+    return $default;
+}
+
+function newToken(): string
+{
+    return 'cp_' . bin2hex(random_bytes(16));
+}
+
+function publicUser(array $user): array
+{
+    unset($user['password_hash'], $user['reset_token'], $user['token']);
+    return $user;
+}
+
+function getAuthUser(PDO $pdo): ?array
+{
+    $token = null;
+    $auth = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    if (stripos($auth, 'Bearer ') === 0) {
+        $token = substr($auth, 7);
+    } elseif (!empty($_GET['token'])) {
+        $token = (string) $_GET['token'];
+    } elseif (!empty($_POST['token'])) {
+        $token = (string) $_POST['token'];
+    }
+    if ($token === null || $token === '') {
+        return null;
+    }
+    $stmt = $pdo->prepare('SELECT * FROM users WHERE token = :token LIMIT 1');
+    $stmt->execute([':token' => $token]);
+    $user = $stmt->fetch();
+    return $user === false ? null : $user;
+}
+
+function requireAuth(PDO $pdo): array
+{
+    $user = getAuthUser($pdo);
+    if ($user === null) {
+        jsonResponse(['ok' => false, 'error' => 'Authentication required'], 401);
+    }
+    return $user;
+}
+
+function addNotification(PDO $pdo, int $userId, string $title, string $body): void
+{
+    $stmt = $pdo->prepare('INSERT INTO notifications (user_id, title, body) VALUES (:user_id, :title, :body)');
+    $stmt->execute([':user_id' => $userId, ':title' => $title, ':body' => $body]);
+}
+
+function awardPoints(PDO $pdo, array $user, int $points): array
+{
+    $today = date('Y-m-d');
+    $streak = (int) $user['streak'];
+    $lastActive = $user['last_active'];
+    if ($lastActive === $today) {
+        // Streak already counted today.
+    } elseif ($lastActive === date('Y-m-d', strtotime('-1 day'))) {
+        $streak += 1;
+    } else {
+        $streak = 1;
+    }
+    $newPoints = (int) $user['points'] + $points;
+    // Weekly points reset when a new week starts (Saturday). Without this
+    // the "weekly" total was really all-time: it only ever grew.
+    $weekStart = weekStartDate();
+    $newWeekly = ($user['weekly_since'] ?? null) === $weekStart
+        ? (int) $user['weekly_points'] + $points
+        : $points;
+    $newLevel = (int) floor($newPoints / 100) + 1;
+    $stmt = $pdo->prepare('UPDATE users SET points = :points, weekly_points = :weekly, weekly_since = :week_start, streak = :streak, last_active = :last_active, level = :level WHERE id = :id');
+    $stmt->execute([
+        ':points' => $newPoints,
+        ':weekly' => $newWeekly,
+        ':week_start' => $weekStart,
+        ':streak' => $streak,
+        ':last_active' => $today,
+        ':level' => $newLevel,
+        ':id' => $user['id'],
+    ]);
+    $stmt = $pdo->prepare('SELECT * FROM users WHERE id = :id');
+    $stmt->execute([':id' => $user['id']]);
+    $updated = $stmt->fetch();
+    if ($newLevel > (int) $user['level']) {
+        addNotification($pdo, (int) $user['id'], 'Level up!', 'You reached level ' . $newLevel . '. Keep learning!');
+    }
+    return $updated;
+}
+
+// Remove the legacy built-in demo account. Registered learner accounts are preserved.
+$stmt = $pdo->prepare('DELETE FROM users WHERE email = :email');
+$stmt->execute([':email' => 'demo@codeplay.local']);
